@@ -1,0 +1,573 @@
+diff --git a/lafa-port/app/src/main/cpp/hasselblad_tags.cpp b/lafa-port/app/src/main/cpp/hasselblad_tags.cpp
+index 1606a7f..0e9af60 100644
+--- a/lafa-port/app/src/main/cpp/hasselblad_tags.cpp
++++ b/lafa-port/app/src/main/cpp/hasselblad_tags.cpp
+@@ -371,8 +371,7 @@ void patchApsHqrawWideZoom(void **buffer, int length) {
+ // Keep the stock fallback chain when the experimental long-tele stop requests 1.8×.
+ void patchApsTele54Binning(void **buffer, int length) {
+     if (!buffer || !*buffer || length <= 0) return;
+-    if (access("/data/user/0/com.oplus.camera/files/jiege/hp_qbc_zoom_tele", F_OK) != 0 ||
+-        access("/data/user/0/com.oplus.camera/files/jiege/hp_tele54_binning", F_OK) != 0) return;
++    if (access("/data/user/0/com.oplus.camera/files/jiege/hp_tele54_binning", F_OK) != 0) return;
+     const auto *text = static_cast<const char *>(*buffer);
+     const auto size = static_cast<size_t>(length);
+     if (!contains(text, size, "\"multiAlgo\"") || !contains(text, size, kHqrawDecisionMode)) return;
+diff --git a/lafa-port/app/src/main/java/local/jiege/hook/ModuleEntry.java b/lafa-port/app/src/main/java/local/jiege/hook/ModuleEntry.java
+index 88c829e..d25575b 100644
+--- a/lafa-port/app/src/main/java/local/jiege/hook/ModuleEntry.java
++++ b/lafa-port/app/src/main/java/local/jiege/hook/ModuleEntry.java
+@@ -35,7 +35,6 @@ import local.jiege.hook.mastermode.RawThumbnailOrientation;
+ import local.jiege.hook.highpixel.HighPixelDiagnostics;
+ import local.jiege.hook.highpixel.HighPixelLiveColor;
+ import local.jiege.hook.highpixel.HighPixelLiveSize;
+-import local.jiege.hook.highpixel.QbcTelePoint;
+ import local.jiege.hook.highpixel.HighPixelEffects;
+ import local.jiege.hook.livephoto.LiveChromaCopy;
+ import local.jiege.hook.livephoto.LiveClipSize;
+@@ -415,7 +414,6 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
+                     () -> MasterStockFilters.installCamera(classLoader));
+                 // 哈苏超清 + 实况：静止图锁 1200 万，避开 50MP 那条会黑的路线。
+                 if (!skip("no_hp")) HighPixelLiveSize.installCamera(classLoader);
+-                if (!skip("no_hp")) QbcTelePoint.install(classLoader);
+                 // 哈苏超清 4K 实况的色域标签（marker hp_livecolor_bt709）：把 BT.2020 改成 BT.709。
+                 if (!skip("no_hp")) HighPixelLiveColor.installCamera(classLoader);
+                 // 哈苏超清每次拍照的请求参数（marker hp_request_log），排查黑封面用。
+diff --git a/lafa-port/app/src/main/java/local/jiege/hook/highpixel/HasselbladHighPixel.java b/lafa-port/app/src/main/java/local/jiege/hook/highpixel/HasselbladHighPixel.java
+index 9f1aa74..3f02aa1 100644
+--- a/lafa-port/app/src/main/java/local/jiege/hook/highpixel/HasselbladHighPixel.java
++++ b/lafa-port/app/src/main/java/local/jiege/hook/highpixel/HasselbladHighPixel.java
+@@ -63,6 +63,13 @@ public final class HasselbladHighPixel {
+     private static boolean on;
+     private static boolean logged;
+ 
++    private static volatile boolean tele54Ready;
++
++    /** Snapshot for the camera process. APS reads this configuration on startup. */
++    public static boolean tele54Ready() {
++        return tele54Ready;
++    }
++
+     private HasselbladHighPixel() {}
+ 
+     public static void installCamera(ClassLoader classLoader) {
+@@ -111,6 +118,17 @@ public final class HasselbladHighPixel {
+             }
+         } catch (Throwable ignored) {
+         }
++        // The 5.4× shortcut uses the verified 130 mm binning path.
++        File tele54 = new File(ROOT, "hp_tele54_binning");
++        try {
++            if (Settings.get(ModuleSettings.HASSELBLAD_HP) && Settings.get(ModuleSettings.HP_ZOOM_EXTEND)) {
++                tele54Ready = tele54.createNewFile() || tele54.isFile();
++            } else if (tele54.exists() && !tele54.delete()) {
++                Log.i(TAG, "could not remove 5.4× capture configuration marker");
++            }
++        } catch (Exception error) {
++            Log.e(TAG, "sync 5.4× capture configuration", error);
++        }
+         // 2×/6× 走 QBC（第 294 轮实验）只留 native 补丁 + 手工 marker（hp_qbc_2x / hp_qbc_6x），
+         // 不再映射到模块设置：上机证明 2.2857× 的 QBC 读出是坏图（见 artifacts/hp-2x-qbc/README.md），
+         // 不给用户一个「开了就拍坏片」的开关。
+diff --git a/lafa-port/app/src/main/java/local/jiege/hook/wide/Wide21Stop.java b/lafa-port/app/src/main/java/local/jiege/hook/wide/Wide21Stop.java
+index fb7b97d..d8a4a21 100644
+--- a/lafa-port/app/src/main/java/local/jiege/hook/wide/Wide21Stop.java
++++ b/lafa-port/app/src/main/java/local/jiege/hook/wide/Wide21Stop.java
+@@ -58,16 +58,8 @@ import local.jiege.hook.common.Log;
+  */
+ public final class Wide21Stop {
+     private static final String TAG = "Wide21Stop";
+-    /** 第 294 轮实验：把 2× 点档换成 1.75×（相对倍率 2.0）。 */
+-    private static final File QBC_ZOOM_MARKER =
+-        new File("/data/user/0/com.oplus.camera/files/jiege/hp_qbc_zoom");
+-    private static final float QBC_ZOOM_RATIO = 1.75f;
+-    /** 第 294 轮实验二：长焦那颗 6× 点档换成 5.4×（长焦相对倍率正好 2.0，约 130mm）。 */
+-    private static final File QBC_TELE_MARKER =
+-        new File("/data/user/0/com.oplus.camera/files/jiege/hp_qbc_zoom_tele");
+-    private static final float QBC_TELE_RATIO = 5.4f;
+-    private static boolean loggedQbcZoom;
+-    private static boolean loggedQbcTele;
++    private static final float HP_WIDE_EXTRA = 1.75f;
++    private static final float HP_TELE_EXTRA = 5.4f;
+     static final File MARKER =
+         new File("/data/user/0/com.oplus.camera/files/jiege/wide21sat");
+     /** 0.875 = 21/24：主摄满幅 21mm，HAL 的换镜头点也要一起挪到这里。 */
+@@ -136,7 +128,7 @@ public final class Wide21Stop {
+     private static final String SETTING = local.jiege.settings.ModuleSettings.WIDE_21MM_STOP;
+     /** 第八十轮拆开：长焦那一半单独一个开关。 */
+     private static final String TELE_SETTING = local.jiege.settings.ModuleSettings.TELE_65_STOP;
+-    /** 第十轮补：哈苏超清「焦段拓展」开关（2× + 6× 两个快捷档）。 */
++    /** 哈苏超清「焦段拓展」开关。 */
+     private static final String ZOOM_EXTEND_SETTING = local.jiege.settings.ModuleSettings.HP_ZOOM_EXTEND;
+     /** XPAN 专区的「焦段拓展」：控制 2× / 6× 两个快捷焦段与 6.0 的倍率上限。 */
+     private static final String EXTRA_SETTING =
+@@ -148,8 +140,9 @@ public final class Wide21Stop {
+     private static boolean markered;
+     private static boolean wideSwitch;
+     private static boolean teleSwitch;
+-    /** 哈苏超清「焦段拓展」：打开才有 2× 和 6× 两个快捷档。 */
++    /** 哈苏超清「焦段拓展」：打开才有 1.7× 和 5.4× 两个快捷档。 */
+     private static boolean zoomExtendSwitch;
++    private static boolean hasselbladSwitch;
+     private static boolean loggedPoint;
+     private static boolean loggedSlot;
+     private static boolean loggedTele;
+@@ -175,7 +168,7 @@ public final class Wide21Stop {
+ 
+     /** 给同一功能里的其它类用：功能是否打开。 */
+     static boolean enabled() {
+-        return on();
++        return highPixel() ? hasselbladFullFrame() : on();
+     }
+ 
+     /** 当前是否处于哈苏超清（highPixel / 200M）模式。 */
+@@ -254,6 +247,7 @@ public final class Wide21Stop {
+         wideSwitch = setting(SETTING, "wide_21mm_stop");
+         teleSwitch = setting(TELE_SETTING, "tele_65_stop");
+         zoomExtendSwitch = setting(ZOOM_EXTEND_SETTING, "hp_zoom_extend");
++        hasselbladSwitch = setting(local.jiege.settings.ModuleSettings.HASSELBLAD_HP, "hasselblad_hp");
+         on = markered || wideSwitch || teleSwitch;
+     }
+ 
+@@ -308,12 +302,21 @@ public final class Wide21Stop {
+      * 大师模式与哈苏超清共用同一套判据，只是各自还有一个「模式专属」的前置条件。
+      */
+     static boolean wideFullFrame() {
+-        return nativeStops() && wideOn();
++        return highPixel() ? hasselbladFullFrame() : isXpanMode() && wideOn();
+     }
+ 
+     /** 第八十三轮：单摄链路里「长焦满画幅」这一半是否应当生效（对应 3.0 档显示 2.7、EXIF 65mm）。 */
+     static boolean teleFullFrame() {
+-        return nativeStops() && teleOn();
++        return highPixel() ? hasselbladFullFrame() : isXpanMode() && teleOn();
++    }
++
++    private static boolean hasselbladFullFrame() {
++        refresh();
++        return highPixel() && hasselbladSwitch;
++    }
++
++    private static boolean hasselbladExtra() {
++        return hasselbladFullFrame() && zoomExtend();
+     }
+ 
+     /** The module switch; a settings mirror that cannot answer must not abort the hook install. */
+@@ -332,12 +335,12 @@ public final class Wide21Stop {
+     public static void installCamera(ClassLoader classLoader) {
+         Log.guard(TAG, "zoom points", () -> installPointHooks(classLoader));
+         Log.guard(TAG, "stop labels", () -> installStopListHook(classLoader));
++        Log.guard(TAG, "HP extra stop labels", () -> installHpExtraLabels(classLoader));
+         Log.guard(TAG, "default wide stop", () -> installDefaultStopHook(classLoader));
+         Log.guard(TAG, "high pixel labels", () -> installLabelHook(classLoader));
+         Log.guard(TAG, "unit labels", () -> installUnitLabelHook(classLoader));
+         Log.guard(TAG, "tap ratio", () -> installTapHook(classLoader));
+-        Log.guard(TAG, "two x session restore", () -> installTwoXRestore(classLoader));
+-        Log.guard(TAG, "qbc zoom restore", () -> installQbcZoomRestore(classLoader));
++        Log.guard(TAG, "HP extra stop restore", () -> installHpExtraRestore(classLoader));
+         Log.guard(TAG, "high pixel wheel sync", () -> installHighPixelWheelSync(classLoader));
+         Log.guard(TAG, "xpan range", () -> installXpanRangeHook(classLoader));
+         Log.i(TAG, "installed v86, marker=" + (MARKER.exists() ? "on" : "off")
+@@ -362,7 +365,7 @@ public final class Wide21Stop {
+                 @Override protected void afterHookedMethod(MethodHookParam param) {
+                     float ratio = (Float) param.args[0];
+                     String text = String.valueOf(param.getResult());
+-                    if (wideOn() && Math.abs(ratio - RATIO) <= 0.01f) {
++                    if (!highPixel() && wideOn() && Math.abs(ratio - RATIO) <= 0.01f) {
+                         param.setResult(relabel(text, "21", WIDE_LABEL));
+                         return;
+                     }
+@@ -390,7 +393,7 @@ public final class Wide21Stop {
+                 @Override protected void afterHookedMethod(MethodHookParam param) {
+                     float ratio = (Float) param.args[0];
+                     String text = String.valueOf(param.getResult());
+-                    if (wideOn() && Math.abs(ratio - RATIO) <= 0.01f) {
++                    if (!highPixel() && wideOn() && Math.abs(ratio - RATIO) <= 0.01f) {
+                         param.setResult(relabel(text, "21", WIDE_LABEL));
+                         return;
+                     }
+@@ -450,7 +453,7 @@ public final class Wide21Stop {
+                             param.setResult(text.endsWith("×") ? "2.7×" : "2.7");
+                             return;
+                         }
+-                        if (!wideOn()) return;
++                        if (highPixel() || !wideOn()) return;
+                         if (Math.abs(ratio - RATIO) > 0.01f) return;
+                         param.setResult(text.endsWith("×") ? WIDE_LABEL + "×" : WIDE_LABEL);
+                         if (!loggedUnitLabel) {
+@@ -488,7 +491,7 @@ public final class Wide21Stop {
+                     boolean tele = teleFullFrame();
+                     // 0.875 那一格的 "0.8" 是格式化层直接出的字面量，普通照片 / 风光 / 视频
+                     // 不是 nativeStops 模式，所以这里必须只看「主摄满画幅」开关，否则漏改。
+-                    boolean wideStop = wideOn();
++                    boolean wideStop = !highPixel() && wideOn();
+                     for (int i = 0; i < param.args.length; i++) {
+                         if (!(param.args[i] instanceof String)) continue;
+                         String text = (String) param.args[i];
+@@ -516,52 +519,20 @@ public final class Wide21Stop {
+         return zoom;
+     }
+ 
+-    /**
+-     * 第十轮（真机探针链）：会话回调里 {@code wl.i0.R3(1.0)} 把 50MP 的倍率写回 1.0，随后
+-     * {@code e2.k()} 按「当前可用倍率区间」（此刻是 1.0~1.0）把轮盘的 {@code e2.i} 夹成 1.0，
+-     * {@code G3} 再拿这个 1.0 去 {@code r0}，选中圈于是弹回 0.9。这里只补一处：夹取之后，
+-     * 如果模式确实是 50MP、用户刚点的是 2×、而且模型倍率（{@code vl.f.h}）真的是 2.0，
+-     * 就把显示倍率还回 2.0。不碰任何请求、不碰其他档位。
+-     */
++    /** Keep the chosen shortcut selected after the original wheel clamps its display value. */
+     private static void installHighPixelWheelSync(ClassLoader loader) {
+         Class<?> type = XposedHelpers.findClass(ZOOM_UI, loader);
+         XposedHelpers.findAndHookMethod(type, "k", new XC_MethodHook() {
+             @Override protected void afterHookedMethod(MethodHookParam p) {
+-                // 第 294 轮实验：1.75 档走同一条夹取，先在夹完之后还回 1.75。
+-                if (QBC_ZOOM_MARKER.exists() && isHighPixel50Mp(loader)
+-                        && Math.abs(lastTap - QBC_ZOOM_RATIO) <= 1e-4f) {
+-                    try {
+-                        float now = XposedHelpers.getFloatField(p.thisObject, "i");
+-                        if (Math.abs(now - QBC_ZOOM_RATIO) > 1e-4f) {
+-                            XposedHelpers.setFloatField(p.thisObject, "i", QBC_ZOOM_RATIO);
+-                            Log.i(TAG, "qbc zoom: wheel " + now + " -> " + QBC_ZOOM_RATIO
+-                                + " (model " + modelRatio(p.thisObject) + ")");
+-                        }
+-                    } catch (Throwable ignored) {
+-                        // presenter 形状变了就保持原样
+-                    }
+-                    return;
+-                }
+-                if (QBC_TELE_MARKER.exists() && isHighPixel50Mp(loader)
+-                        && Math.abs(lastTap - QBC_TELE_RATIO) <= 1e-4f) {
+-                    try {
+-                        float now = XposedHelpers.getFloatField(p.thisObject, "i");
+-                        if (Math.abs(now - QBC_TELE_RATIO) > 1e-4f) {
+-                            XposedHelpers.setFloatField(p.thisObject, "i", QBC_TELE_RATIO);
+-                            Log.i(TAG, "qbc tele: wheel " + now + " -> " + QBC_TELE_RATIO
+-                                + " (model " + modelRatio(p.thisObject) + ")");
+-                        }
+-                    } catch (Throwable ignored) {
+-                    }
+-                    return;
+-                }
+-                if (!twoXTap() || !isHighPixel50Mp(loader)) return;
+-                if (modelRatio(p.thisObject) < 1.999f) return;
++                float target = hpExtraTarget();
++                if (target < 0f || !isHighPixel50Mp(loader)) return;
++                float model = modelRatio(p.thisObject);
++                if (Math.abs(model - target) > 1e-4f
++                    && Math.abs(model - hpExtraRequestRatio(target)) > 1e-4f) return;
+                 try {
+-                    if (XposedHelpers.getFloatField(p.thisObject, "i") >= 1.999f) return;
+-                    XposedHelpers.setFloatField(p.thisObject, "i", 2f);
+-                } catch (Throwable ignored) {
+-                    // Presenter shape changed; leave the original value alone.
++                    XposedHelpers.setFloatField(p.thisObject, "i", target);
++                } catch (RuntimeException ignored) {
++                    // Leave the original wheel state on firmware with a different layout.
+                 }
+             }
+         });
+@@ -612,80 +583,68 @@ public final class Wide21Stop {
+         return on() && teleOn() && isXpanMode() && xpanExtra();
+     }
+ 
+-    /** 2× 在 50MP 里的两个已知回写点：{@code vl.f.g(2.0)} 的换算结果、buildSession 的 {@code U1()}。 */
+-    private static void installTwoXRestore(ClassLoader loader) {
+-        XposedHelpers.findAndHookMethod("vl.f", loader, "g", float.class, new XC_MethodHook() {
+-            @Override protected void afterHookedMethod(MethodHookParam p) {
+-                if (!twoXTap() || !isHighPixel50Mp(loader)) return;
+-                if (!Float.valueOf(2f).equals(p.args[0])) return;
+-                if (!Float.valueOf(1f).equals(p.getResult())) return;
+-                p.setResult(2f);
+-            }
+-        });
+-        XposedHelpers.findAndHookMethod("wl.i0", loader, "U1", new XC_MethodHook() {
+-            @Override protected void afterHookedMethod(MethodHookParam p) {
+-                if (!twoXTap() || !isHighPixel50Mp(loader)) return;
+-                if (!Float.valueOf(1f).equals(p.getResult())) return;
+-                if (!calledFrom("buildSession")) return;
+-                p.setResult(2f);
++    private static void installHpExtraLabels(ClassLoader loader) {
++        Class<?> entry = XposedHelpers.findClass("vl.g", loader);
++        XposedHelpers.findAndHookMethod("yl.g", loader, "f", boolean.class, boolean.class,
++            boolean.class, String.class, new XC_MethodHook() {
++                @Override protected void afterHookedMethod(MethodHookParam p) {
++                    if (!hasselbladExtra() || !isHighPixel50Mp(loader)
++                        || !"highPixel".equals(p.args[3]) || !(p.getResult() instanceof List)) return;
++                    List<?> original = (List<?>) p.getResult();
++                    List<Object> values = new ArrayList<>(original);
++                    addHpFocalEntry(values, entry, HP_WIDE_EXTRA, "1.75", "42");
++                    if (local.jiege.hook.highpixel.HasselbladHighPixel.tele54Ready()) {
++                        addHpFocalEntry(values, entry, HP_TELE_EXTRA, "5.4", "130");
++                    }
++                    p.setResult(values);
++                }
++            });
++    }
++
++    private static void addHpFocalEntry(List<Object> values, Class<?> type, float ratio,
++                                        String zoom, String mm) {
++        for (int i = 0; i < values.size(); i++) {
++            float current = XposedHelpers.getFloatField(values.get(i), "a");
++            if (current == ratio) return;
++            if (current > ratio) {
++                values.add(i, XposedHelpers.newInstance(type, zoom, mm));
++                return;
+             }
+-        });
++        }
++        values.add(XposedHelpers.newInstance(type, zoom, mm));
+     }
+ 
+-    private static boolean twoXTap() {
+-        return highPixel() && zoomExtend() && Math.abs(lastTap - 2f) <= 1e-4f;
++    private static float hpExtraTarget() {
++        if (!hasselbladExtra()) return -1f;
++        float tap = lastTap;
++        if (tap == HP_WIDE_EXTRA) return tap;
++        return tap == HP_TELE_EXTRA && local.jiege.hook.highpixel.HasselbladHighPixel.tele54Ready()
++            ? tap : -1f;
+     }
+ 
+-    /**
+-     * 第 294 轮实验：2× 那一档被换成 1.75 时的同类回写。
+-     *
+-     * <p>2× 能点得动靠的是 {@link #installTwoXRestore}：相机在 50MP 里把 {@code vl.f.g(2.0)} 换算成
+-     * 1.0、{@code wl.i0.U1()} 也回 1.0，模块再把它们顶回 2.0。1.75 走的是同一条链路，所以这里
+-     * 用同一套回写（标记 {@code hp_qbc_zoom} 存在时才生效）。
+-     */
+-    /** 当前实验档：hp_qbc_zoom → 1.75，hp_qbc_zoom_tele → 5.4；都没有返回 -1。 */
+-    private static float qbcTarget() {
+-        if (!highPixel()) return -1f;
+-        if (QBC_TELE_MARKER.exists()) return QBC_TELE_RATIO;
+-        if (QBC_ZOOM_MARKER.exists()) return QBC_ZOOM_RATIO;
+-        return -1f;
++    private static float hpExtraRequestRatio(float target) {
++        // The tele session uses the 3× lens base. 5.4 / 3 = 1.8 gives the 130 mm crop.
++        return target == HP_TELE_EXTRA ? target / TELE_LABEL : target;
+     }
+ 
+-    private static void installQbcZoomRestore(ClassLoader loader) {
++    private static void installHpExtraRestore(ClassLoader loader) {
+         XposedHelpers.findAndHookMethod("vl.f", loader, "g", float.class, new XC_MethodHook() {
+             @Override protected void afterHookedMethod(MethodHookParam p) {
+-                float target = qbcTarget();
+-                if (target < 0 || !isHighPixel50Mp(loader)) return;
+-                if (!(p.args[0] instanceof Float) || (Float) p.args[0] != target) return;
+-                Object out = p.getResult();
+-                float ratio = target == QBC_TELE_RATIO ? target / TELE_LABEL : target;
+-                if (out instanceof Float && (Float) out == ratio) return;
+-                p.setResult(ratio);
+-                Log.i(TAG, "qbc zoom: vl.f.g " + p.args[0] + " -> " + ratio + " (was " + out + ")");
++                float target = hpExtraTarget();
++                if (target < 0f || !Float.valueOf(target).equals(p.args[0])
++                    || !isHighPixel50Mp(loader)) return;
++                p.setResult(hpExtraRequestRatio(target));
+             }
+         });
+         XposedHelpers.findAndHookMethod("wl.i0", loader, "U1", new XC_MethodHook() {
+             @Override protected void afterHookedMethod(MethodHookParam p) {
+-                float target = qbcTarget();
+-                if (target < 0 || !isHighPixel50Mp(loader)) return;
+-                if (!calledFrom("buildSession")) return;
+-                Object out = p.getResult();
+-                if (out instanceof Float && (Float) out == target) return;
++                float target = hpExtraTarget();
++                if (target < 0f || !calledFrom("buildSession") || !isHighPixel50Mp(loader)) return;
+                 p.setResult(target);
+-                Log.i(TAG, "qbc zoom: U1 -> " + target + " (was " + out + ")");
+             }
+         });
+     }
+ 
+-    private static boolean qbcZoomTap() {
+-        return lightly() || Math.abs(lastTap - QBC_ZOOM_RATIO) <= 1e-4f;
+-    }
+-
+-    /** marker 打开时这一次点档就是实验档；不吃「必须点过 1.75」的条件，避免首帧漏算。 */
+-    private static boolean lightly() {
+-        return QBC_ZOOM_MARKER.exists() && highPixel();
+-    }
+-
+     private static boolean calledFrom(String method) {
+         for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+             if (frame.getClassName().equals("wl.i0") && frame.getMethodName().equals(method)) return true;
+@@ -714,9 +673,6 @@ public final class Wide21Stop {
+                 @Override protected void beforeHookedMethod(MethodHookParam param) {
+                     float tap = (Float) param.args[0];
+                     lastTap = tap;
+-                    if (QBC_ZOOM_MARKER.exists() || QBC_TELE_MARKER.exists()) {
+-                        Log.i(TAG, "tap zoom " + lastTap);
+-                    }
+                 }
+             });
+             break;
+@@ -739,16 +695,21 @@ public final class Wide21Stop {
+             final boolean clickPoints = "i".equals(name);
+             XposedBridge.hookMethod(method, new XC_MethodHook() {
+                 @Override protected void beforeHookedMethod(MethodHookParam param) {
+-                    boolean fullFrame = on();
++                    boolean fullFrame = enabled();
+                     if (clickPoints && fullFrame) presenter = param.thisObject;
+                     if (PASSTHROUGH.get()) return;
+                     float value = (Float) param.args[0];
+ 
+-                    // 「焦段拓展」关掉时，把相机登记进 50MP 点档表的 6× 收回去（2× 在 after 里不再补），
+-                    // 轮盘就回到原厂四档；开着才保留 6× 并补 2×。
+-                    if (clickPoints && highPixel() && !zoomExtend()
++                    // Replace the 50 MP long-tele shortcut with the two HP-only stops.
++                    if (clickPoints && hasselbladFullFrame() && value == TWO_SLOT
++                        && isHighPixel50Mp(classLoader)) {
++                        param.setResult(null);
++                        return;
++                    }
++                    if (clickPoints && (hasselbladFullFrame() || highPixel() && !zoomExtend())
+                         && Math.abs(value - TELE_SLOT) <= 1e-4f
+-                        && isHighPixel50Mp(param.thisObject.getClass().getClassLoader())) {
++                        && isHighPixel50Mp(classLoader)) {
++                        if (hasselbladExtra()) param.setObjectExtra("hp_extra_stops", Boolean.TRUE);
+                         param.setResult(null);
+                         return;
+                     }
+@@ -763,7 +724,7 @@ public final class Wide21Stop {
+                         return;
+                     }
+                     if (!fullFrame) return;
+-                    if (nativeStops() && (wideOn() || teleOn())) {
++                    if (nativeStops()) {
+                         // 单摄链路（哈苏超清第七十八轮、大师第八十三轮）：每颗镜头只有几档
+                         // 「合法原生倍率」——超广角 0.6、主摄 1.0（及 2.0 数码档）、长焦 3.0。
+                         // 比它更广的请求会被会话重建拒绝（哈苏超清）或被判给更广的镜头
+@@ -820,18 +781,21 @@ public final class Wide21Stop {
+                         addXpanSix(param.thisObject);
+                     }
+                     if (!clickPoints) return;
+-                    boolean addTwo = !PASSTHROUGH.get() && highPixel() && zoomExtend()
+-                        && Math.abs((Float) param.args[0] - TELE_SLOT) <= 1e-4f
+-                        && isHighPixel50Mp(param.thisObject.getClass().getClassLoader());
+-                    if (!on() && !addTwo) return;
++                    if (PASSTHROUGH.get() || !enabled()) return;
++                    // Register 5.4 as the list starts, as in the 130 mm device test.
++                    if (hasselbladExtra() && isHighPixel50Mp(classLoader)
++                        && local.jiege.hook.highpixel.HasselbladHighPixel.tele54Ready()) {
++                        addHighPixelStop(param.thisObject, HP_TELE_EXTRA);
++                    }
++                    if (param.getObjectExtra("hp_extra_stops") != null) {
++                        addHighPixelStop(param.thisObject, HP_WIDE_EXTRA);
++                    }
+                     // 有的模式（大师）没有 10x 那一格可回收，1x 会整档消失：补一个 1.0 回来。
+                     if (param.getObjectExtra(EXTRA_BASE) != null && !highPixel() && wideOn()) {
+                         addBackOne(param.thisObject);
+                     }
+-                    if (addTwo) addHighPixelTwo(param.thisObject);
+                     // 相机按插入顺序 put 进去：0.6,0.875,2,3,2.7,1.0。排成升序才好摆在轮盘上。
+                     sortClickPoints(param.thisObject);
+-                    addQbcTelePoint(param.thisObject);
+                 }
+             });
+             hooked++;
+@@ -982,58 +946,15 @@ public final class Wide21Stop {
+         }
+     }
+ 
+-    /**
+-     * 第 294 轮实验：marker {@code files/jiege/hp_qbc_zoom} 在时，把 2× 那一档换成 1.75×
+-     * （APS 相对倍率正好 2.0、约 42mm），用来验证「QBC 只在硬件原生裁切倍数上有效」这个猜测。
+-     * 只在哈苏超清 + 焦段拓展下生效，默认不存在。
+-     */
+-    private static float twoSlot() {
+-        return QBC_ZOOM_MARKER.exists() ? QBC_ZOOM_RATIO : 2.0f;
+-    }
+-
+-    /**
+-     * 第 294 轮实验二：在长焦点档表里补一个 5.4×（相对倍率 2.0，约 130mm），和 6× 并存。
+-     * 相机侧点档上限 6 个：现有 0.6 / 1.0 / 2.0 / 3.0 / 6.0 正好剩一位。
+-     */
+-    private static void addQbcTelePoint(Object presenter) {
+-        if (!QBC_TELE_MARKER.exists() || !highPixel() || !zoomExtend()) return;
+-        if (PASSTHROUGH.get()) return;
+-        Object value = XposedHelpers.getObjectField(presenter, "b");
+-        if (!(value instanceof List)) return;
+-        List<?> points = (List<?>) value;
+-        if (points.size() >= MAX_POINTS || points.contains(QBC_TELE_RATIO)) return;
+-        PASSTHROUGH.set(Boolean.TRUE);
+-        try {
+-            XposedHelpers.callMethod(presenter, "j", QBC_TELE_RATIO);
+-            XposedHelpers.callMethod(presenter, "i", QBC_TELE_RATIO);
+-            sortClickPoints(presenter);
+-            if (!loggedQbcTele) {
+-                loggedQbcTele = true;
+-                Log.i(TAG, "hp tele point +" + QBC_TELE_RATIO + " (qbc experiment, "
+-                    + XposedHelpers.getObjectField(presenter, "b") + ")");
+-            }
+-        } finally {
+-            PASSTHROUGH.remove();
+-        }
+-    }
+-
+-    private static void addHighPixelTwo(Object presenter) {
++    private static void addHighPixelStop(Object presenter, float ratio) {
+         Object value = XposedHelpers.getObjectField(presenter, "b");
+         if (!(value instanceof List)) return;
+         List<?> points = (List<?>) value;
+-        final float slot = twoSlot();
+-        // 长焦那颗可能是原厂 6.0，也可能被 QbcTelePoint 改成了 5.4（第 294 轮实验三）。
+-        boolean teleAnchor = points.contains(TELE_SLOT) || points.contains(QBC_TELE_RATIO);
+-        if (points.size() >= MAX_POINTS || points.contains(slot) || !teleAnchor) return;
++        if (points.size() >= MAX_POINTS || points.contains(ratio)) return;
+         PASSTHROUGH.set(Boolean.TRUE);
+         try {
+-            // 原厂分别登记显示点和全量倍率。让 j() 自己检查可用范围。
+-            XposedHelpers.callMethod(presenter, "j", slot);
+-            XposedHelpers.callMethod(presenter, "i", slot);
+-            if (slot != 2.0f && !loggedQbcZoom) {
+-                loggedQbcZoom = true;
+-                Log.i(TAG, "hp 2x slot -> " + slot + " (qbc experiment)");
+-            }
++            XposedHelpers.callMethod(presenter, "j", ratio);
++            XposedHelpers.callMethod(presenter, "i", ratio);
+         } finally {
+             PASSTHROUGH.remove();
+         }
+diff --git a/lafa-port/app/src/main/kotlin/local/jiege/ui/PhotoSection.kt b/lafa-port/app/src/main/kotlin/local/jiege/ui/PhotoSection.kt
+index 28c353e..fc92773 100644
+--- a/lafa-port/app/src/main/kotlin/local/jiege/ui/PhotoSection.kt
++++ b/lafa-port/app/src/main/kotlin/local/jiege/ui/PhotoSection.kt
+@@ -104,7 +104,7 @@ internal fun PhotoSection(store: SettingsStore, cardModifier: Modifier) {
+                 store = store,
+                 key = ModuleSettings.WIDE_21MM_STOP,
+                 title = "开启主摄满画幅",
+-                summary = "为大多数模式开启主摄 21mm 快捷焦段，同时将哈苏超清与 XPAN 模式的 24mm 改为 21mm",
++                summary = "为大多数模式开启主摄 21mm 快捷焦段，同时将 XPAN 模式的 24mm 改为 21mm",
+                 // The HAL half (SAT switch ratio 0.875) is a bind mount only the module can make,
+                 // and wide21.sh runs at boot, so the switch takes effect on the next reboot.
+                 onChange = { on ->
+@@ -115,7 +115,7 @@ internal fun PhotoSection(store: SettingsStore, cardModifier: Modifier) {
+                 store = store,
+                 key = ModuleSettings.TELE_65_STOP,
+                 title = "开启长焦满画幅",
+-                summary = "为大多数模式开启长焦 65mm 快捷焦段，同时将哈苏超清与 XPAN 模式的 72mm 改为 65mm",
++                summary = "为大多数模式开启长焦 65mm 快捷焦段，同时将 XPAN 模式的 72mm 改为 65mm",
+             )
+             ModuleFlagSwitch(
+                 store = store,
+diff --git a/lafa-port/app/src/main/kotlin/local/jiege/ui/SettingsActivity.kt b/lafa-port/app/src/main/kotlin/local/jiege/ui/SettingsActivity.kt
+index 864d1bd..6b2f392 100644
+--- a/lafa-port/app/src/main/kotlin/local/jiege/ui/SettingsActivity.kt
++++ b/lafa-port/app/src/main/kotlin/local/jiege/ui/SettingsActivity.kt
+@@ -322,7 +322,7 @@ private fun LazyListScope.shootItems(store: SettingsStore, cardModifier: Modifie
+                 flag = "hp",
+                 receipt = "hp_applied",
+                 title = "哈苏超清",
+-                summary = "开启 OPPO Find X 系列同款的哈苏超清模式",
++                summary = "开启哈苏超清，主摄 0.9×（21mm）与长焦 2.7×（65mm）为满画幅",
+             )
+             ZoneOptions(visible = hpOn) {
+                 SettingSwitch(
+@@ -351,7 +351,7 @@ private fun LazyListScope.shootItems(store: SettingsStore, cardModifier: Modifie
+                     store = store,
+                     key = ModuleSettings.HP_ZOOM_EXTEND,
+                     title = "焦段拓展",
+-                    summary = "为哈苏超清模式添加2x和6x两个快捷焦段",
++                    summary = "为哈苏超清添加 1.7×（42mm）和 5.4×（130mm）快捷焦段，重开相机生效",
+                 )
+                 SettingSwitch(
+                     store = store,

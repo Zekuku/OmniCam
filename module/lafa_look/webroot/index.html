@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OmniCam Hydrogen</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; padding:20px 16px 40px; background:#101012; color:#eaeaec;
+         font:15px/1.5 -apple-system,"Noto Sans SC",sans-serif; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  .sub { color:#8a8a92; font-size:13px; margin-bottom:18px; }
+  .cur { background:#1b1b1f; border:1px solid #2a2a30; border-radius:12px;
+         padding:12px 14px; margin-bottom:18px; }
+  .cur b { color:#7cc4ff; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  button { appearance:none; border:1px solid #2a2a30; background:#1b1b1f; color:#eaeaec;
+           border-radius:12px; padding:14px 10px; font-size:14px; text-align:left; }
+  button:active { background:#26262c; }
+  button.on { border-color:#7cc4ff; box-shadow:0 0 0 1px #7cc4ff inset; }
+  .tag { display:block; color:#8a8a92; font-size:12px; margin-top:3px; }
+  #log { margin-top:18px; white-space:pre-wrap; font:12px/1.5 ui-monospace,monospace;
+         color:#9aa0a6; background:#151517; border-radius:10px; padding:10px; min-height:38px; }
+  .warn { color:#ffb86b; }
+</style>
+</head>
+<body>
+<h1>OmniCam Hydrogen</h1>
+<div class="sub">普通拍照 BasicTone LMT · 切换后相机会自动退出，下次打开生效</div>
+<div class="cur">当前：<b id="cur">读取中…</b></div>
+<div class="grid" id="grid"></div>
+<div id="log"></div>
+
+<script>
+const DIR = "/data/adb/modules/lafa_look";
+const META = {
+  "stock":          ["原厂", "不挂载任何表"],
+  "film_portra400": ["胶片 · Portra 400", "柯达负片"],
+  "film_gold200":   ["胶片 · Gold 200", "柯达负片 · 偏暖"],
+  "film_fuji_c200": ["胶片 · Fuji C200", "富士负片"],
+  "film_gr_posi":   ["理光 GR 正片", "高对比"],
+  "hncs_5550":      ["哈苏 HNCS", "自然、低饱和"],
+  "leica_m9_5550":  ["Leica M9", "CCD 味、略暖"],
+};
+
+function text(r) {
+  if (r == null) return "";
+  if (typeof r === "string") { try { const j = JSON.parse(r); return j.stdout ?? r; } catch (e) { return r; } }
+  return r.stdout ?? "";
+}
+function log(s) { document.getElementById("log").textContent = s; }
+
+async function run(cmd) { return await ksu.exec(cmd, {}); }
+
+const FALLBACK = ["film_portra400","film_gold200","film_fuji_c200","film_gr_posi","hncs_5550","leica_m9_5550"];
+
+async function refresh() {
+  const rawCur = await run("cat " + DIR + "/config/current");
+  const cur = text(rawCur).trim();
+  document.getElementById("cur").textContent = (META[cur] ? META[cur][0] : cur) || "unknown";
+  let raw = await run("ls " + DIR + "/looks");
+  let out = text(raw);
+  log("ls -> " + JSON.stringify(out).slice(0, 200));
+  let files = out.trim().split(/\s+/).filter(f => f && f.indexOf("No such") < 0 && f.indexOf("denied") < 0);
+  if (!files.length) files = FALLBACK.map(n => n + ".lmt");
+  const names = ["stock", ...files.map(f => f.replace(/\.lmt$/, ""))];
+  const grid = document.getElementById("grid");
+  grid.innerHTML = "";
+  for (const n of names) {
+    const meta = META[n] || [n, ""];
+    const b = document.createElement("button");
+    b.className = n === cur ? "on" : "";
+    b.innerHTML = meta[0] + '<span class="tag">' + meta[1] + "</span>";
+    b.onclick = () => apply(n, meta[0]);
+    grid.appendChild(b);
+  }
+}
+
+async function apply(name, label) {
+  log("切换中… " + label);
+  const r = await run("sh " + DIR + "/bin/apply.sh " + name);
+  const out = (text(r) || "").trim();
+  log(out || "(no output)");
+  try { ksu.toast("已切换：" + label); } catch (e) {}
+  setTimeout(refresh, 300);
+}
+
+if (typeof ksu === "undefined") {
+  log("请从 KernelSU 模块页面打开此 WebUI");
+} else {
+  refresh().catch(e => log("错误：" + e));
+}
+</script>
+</body>
+</html>

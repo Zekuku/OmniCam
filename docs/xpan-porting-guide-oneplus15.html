@@ -1,0 +1,1520 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XPAN 移植笔记</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; max-width: 1000px; padding: 32px 22px 80px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 16px; line-height: 1.75; color: #1f2328; background: #fff;
+}
+h1 { font-size: 30px; line-height: 1.3; border-bottom: 1px solid #d8dee4; padding-bottom: 10px; margin: 0 0 24px; }
+h2 { font-size: 23px; margin: 40px 0 14px; padding-bottom: 6px; border-bottom: 1px solid #eaeef2; }
+h3 { font-size: 18px; margin: 28px 0 10px; }
+h4 { font-size: 16px; margin: 20px 0 8px; }
+p { margin: 10px 0; }
+a { color: #0969da; }
+strong { color: #0b0f14; }
+blockquote { margin: 16px 0; padding: 10px 16px; color: #57606a; background: #f6f8fa; border-left: 4px solid #d0d7de; border-radius: 4px; }
+blockquote p { margin: 6px 0; }
+code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 13.5px; background: #f2f4f7; padding: 1px 5px; border-radius: 4px; }
+pre { background: #f6f8fa; border: 1px solid #e6e9ee; border-radius: 8px; padding: 14px 16px; overflow-x: auto; line-height: 1.55; }
+pre code { background: transparent; padding: 0; font-size: 13px; white-space: pre; }
+table { border-collapse: collapse; width: 100%; margin: 14px 0 18px; font-size: 14.5px; }
+th, td { border: 1px solid #d8dee4; padding: 6px 9px; vertical-align: top; text-align: left; }
+th { background: #f0f3f6; font-weight: 600; }
+tr:nth-child(even) td { background: #fbfcfd; }
+ul, ol { margin: 8px 0 10px; padding-left: 26px; }
+li { margin: 5px 0; }
+li > ul { margin: 4px 0; }
+hr { border: 0; border-top: 1px solid #d8dee4; margin: 30px 0; }
+@media (max-width: 640px) { body { padding: 20px 14px 60px; font-size: 15px; } table { font-size: 13px; } }
+</style>
+</head>
+<body>
+<h1>XPAN 移植笔记：从 realme GT8 Pro 到一加 15</h1>
+<blockquote><p>写于 2026-12-05。读者：准备在一加 15（PLK110，ColorOS 16 / Android 16）上把 XPAN 模式做出来的同学。 我们做的是 realme GT8 Pro（RMX5200，相机 7.006.120，相册 17.10.7），参考机是 OPPO Find X10 Pro Max（PMX110）、Find X9 Ultra（PMA110）。</p><p><strong>结论分级</strong>：<strong>[实测]</strong> = 有真机证据；<strong>[静态]</strong> = 来自 APK / 配置反编译；<strong>[推断]</strong> = 由机制推出但没上机；<strong>[未知]</strong> = 还没答案。文中所有"我们"都指这套 OmniCam 移植。</p><p>这篇不是"点两下就好"的教程。它假设你会：反编译 APK / 解 OPPO 加密配置、写 LSPosed 模块、用 KernelSU 做 bind mount、看 tombstone。缺哪样，先补哪样。</p></blockquote>
+<p><strong>文档结构</strong>：0 速览 / 1 原厂形态 / 2 我们做出来的 / 3 架构 / 4 侦察 / 5 实施步骤 / 6 代码地图 / 7 十四个坑 / 8 一加 15 差异 / 9 验收 / 10 附录。</p>
+<p><strong>你不需要我们的仓库</strong>：关键类名、方法名、配置字段、算法名都在文中；按这些锚点在你自己的 ROM 里定位即可。</p>
+<hr>
+<h2>0. 先看这一页</h2>
+<h3>0.1 一句话</h3>
+<p><strong>XPAN 不是一套新算法，而是 OPPO 相机里一个被配置关掉的普通模式。</strong> 模式类、取景器、曝光轮、65:24 裁切、水印带、APS 算法表、HAL 模式枚举，出厂 ROM 里全都带着；关掉它的只有两处：</p>
+<ol>
+<li>App 侧 vendor tag <strong>com.oplus.feature.xpan.mode.support = 0</strong>；
+</li>
+<li>native 的 <strong>camera_unit_config</strong> 没把 <strong>xpan_mode</strong> 注册进 <strong>mode_type_list</strong>，也没给 capture 模式号和 use case。
+</li>
+</ol>
+<p>把这两处打开，入口和取景就能出来；真正的工作量在<strong>出片链路、被裁掉的 UI 资源、以及每台机器不一样的 HAL/APS 行为</strong>。</p>
+<h3>0.2 三条必须先记住的结论</h3>
+<ol>
+<li><strong>只开 App 开关没用。</strong> 模式清单不是 App 自己列的，是 SDK 的 <strong>JsonParser.parseSupportedMode()</strong> 读 native <strong>camera_unit_config.mode_type_list</strong> 得来的。tag 开了、native 没注册，UI 可能连入口都不出现；就算出现了，点进去也建不了会话。
+</li>
+<li><strong>只补 native 配置、不开 App 门也没用。</strong> 两个地方读这个 tag：模式列表构建（<strong>dq.e</strong>）和模式工厂（<strong>sm.g4.a("xpan")</strong>）。tag 为 0，App 根本不会 <strong>new um.j3("xpan", ...)</strong>。
+</li>
+<li><strong>XPAN 是单摄链路，不是 SAT 多摄。</strong> 每个焦段是一台物理镜头自己的会话：0.6× 超广、1× 主摄、2.7× 长焦。<strong>xpan_parallel</strong> 里的 "parallel" 指 HybridRAW 两段并行，不是多摄融合。别把 <strong>xpan_mode</strong> 注册进 <strong>rear_sat</strong>。
+</li>
+</ol>
+<h3>0.3 一加 15 的预判（先给结论）</h3>
+<p>我们手头有一加 15 的 <strong>PLK110 17.0.1.201</strong> ROM 解包（ColorOS 16 / Android 16，项目号 24831），离线核对结果：</p>
+<table><thead><tr>
+<th>项</th>
+<th>一加 15（PLK110 17.0.1.201）</th>
+<th>含义</th>
+</tr></thead><tbody>
+<tr>
+<td>com.oplus.feature.xpan.mode.support</td>
+<td><strong>0</strong></td>
+<td>门是关的，和 lafa 一样</td>
+</tr>
+<tr>
+<td>其余 9 条 com.oplus.xpan.*</td>
+<td>全在：main/wide/tele.picturesize = 7872x2912、四组 crop region、all.camera.support=1、switch.camera.mm=1</td>
+<td>尺寸和裁切不用自己造</td>
+</tr>
+<tr>
+<td>algo_switch_config 的 "mode":"xpan"</td>
+<td>预览、拍照各一节，内容与 lafa 相同（filter / watermark / rotate_mirror / upscale=0；预览 1440×1080）</td>
+<td>APS 认识 xpan</td>
+</tr>
+<tr>
+<td>preview_decision_config</td>
+<td>有 <strong>APS_CAPMODE_XPAN</strong> 分支（挂在 SINGLE_ALGO_BASIC_TONE 上），<strong>没有</strong> xpan_parallel，<strong>没有</strong> HQRAW 的 XPAN 入口</td>
+<td>老一代决策树，采集链和 lafa 不同</td>
+</tr>
+<tr>
+<td>camera_unit_config</td>
+<td>手头 ROM 里没解出来</td>
+<td>你要自己 pull</td>
+</tr>
+<tr>
+<td>相机 APK / XPAN 类 / 资源</td>
+<td>手头 ROM 里没解出来（可能在 my_stock）</td>
+<td>你要自己确认</td>
+</tr>
+</tbody></table>
+<p><strong>预判</strong>：一加 15 的 ROM 也把 XPAN 预置了一半，入口/预览的改法和我们类似；但它的 APS 决策树是<strong>老一代</strong>（52 个 multiAlgo 节点、<strong>APS_CAPMODE_XPAN</strong>、无 HQRAW），所以：</p>
+<ul>
+<li>我们那套 <strong>xpan_parallel</strong> 注入、fType 60/63 判定、9 处 HDR 指令补丁，<strong>不要照搬</strong>；
+</li>
+<li>一加 15 上 XPAN 大概率走 stock <strong>xpan</strong> 的轻量链，出片可能是"正常拍照 + 65:24 裁切"，先接受这个基线，再谈画质；
+</li>
+<li>真 50MP 在 17.0.1.201 这棵树上<strong>很可能不存在</strong>，别把"真 50MP"当第一目标。
+</li>
+</ul>
+<blockquote><p>注意：以上只对 17.0.1.201 这份 ROM 成立。你手上如果已经是更新的固件，相机版本、决策树、资源都可能变，<strong>以设备实测为准</strong>。</p></blockquote>
+<h3>0.4 工作量与顺序（我们的真实经历）</h3>
+<table><thead><tr>
+<th>阶段</th>
+<th>内容</th>
+<th>我们的耗时</th>
+</tr></thead><tbody>
+<tr>
+<td>侦察</td>
+<td>确认 ROM 里代码/配置/资源都在，定位 5 个配置缺口</td>
+<td>半天（离线）</td>
+</tr>
+<tr>
+<td>入口</td>
+<td>开 tag + 补 native 注册 + 重建模式库</td>
+<td>1 天（含一次闪退、一次冻屏）</td>
+</tr>
+<tr>
+<td>资源</td>
+<td>49 张 0 字节 drawable 从参考机补回</td>
+<td>半天</td>
+</tr>
+<tr>
+<td>出片</td>
+<td>打通 APS 链，修 3 处 native 空指针</td>
+<td>3 天（密集上机）</td>
+</tr>
+<tr>
+<td>焦段/相框/水印</td>
+<td>0.6/0.9/2/2.7/6、原厂白框、相机设置卡片</td>
+<td>2 天</td>
+</tr>
+<tr>
+<td>实况/显影</td>
+<td>自建编码器 + 匹配 + lpex + 快门声</td>
+<td>3 天（可选项）</td>
+</tr>
+<tr>
+<td>真 50MP</td>
+<td>判定树补丁 + 阈值 + HAL 会话类型</td>
+<td>3 天（实验性，可跳过）</td>
+</tr>
+</tbody></table>
+<p><strong>最小可行路径（MVP）</strong>：入口 + 预览 + 能出 7872×2912 的静态照片。按这份文档，熟手 3–5 天；不熟 REA/反编译，按 1–2 周估。 <strong>完整路径</strong>：再加相框、水印带、实况、快门声、真 50MP，按 2–4 周估。</p>
+<h3>0.5 不要做的事（先划红线）</h3>
+<ul>
+<li><strong>不要把 lafa 的 camera_unit_config 直接刷到一加 15。</strong> 两台机器的镜头、模式、use case、stream number 全不同；轻则冻屏，重则相机起不来。必须在<strong>你自己的原厂配置</strong>上做加法。
+</li>
+<li><strong>不要写 /odm。</strong> 只做内存 bind mount；重启即恢复，卸载模块即还原。
+</li>
+<li><strong>不要只改一处就上机。</strong> 一次只改一个变量；每一步都要有"通过标准"和"回滚"。
+</li>
+<li><strong>不要把 9 处指令补丁做成全局常开。</strong> 我们在 lafa 上踩过：普通照片 0.9× 连拍 8/8 全暗。
+</li>
+<li><strong>不要在 XPAN 会话中途删 xpan_raw_case 这类 marker。</strong> per-call 钩子会同时失效，下一次按快门 HAL 直接崩。
+</li>
+<li><strong>不要拍完立刻拉文件判尺寸/判色。</strong> XPAN 是延迟落盘：先写临时 12MP，再替换成最终图；读太早会得到错的数据。
+</li>
+<li><strong>不要用 am start 模拟相机的水印设置入口。</strong> 会留下未返回的 Activity，相机等结果，整屏卡死。
+</li>
+</ul>
+<hr>
+<h2>1. XPAN 在原厂是什么</h2>
+<h3>1.1 模式形态</h3>
+<ul>
+<li>画幅 <strong>65:24</strong>，成片 <strong>7872×2912</strong>（2.703:1；65/24 = 2.7083，不是严格相等）。
+</li>
+<li>单摄会话，每个焦段一台物理镜头：
+<ul>
+<li>0.6× 超广（16mm 等效）</li>
+<li>0.9× 主摄满画幅（请求 0.875，21mm）</li>
+<li>2× 主摄数码（48mm，原厂点档）</li>
+<li>2.7× 长焦原生（65mm）</li>
+<li>6× 长焦数码（144mm，需长焦满画幅/拓展）</li>
+</ul>
+</li>
+<li>取景是宽的，上下有哈苏机身/画框遮罩；有曝光轮、物理滤镜轮（彩色/黑白胶片）。
+</li>
+<li>水印：原厂不是画一个"XPAN 相框"，而是<strong>复用哈苏水印带</strong>：画面 7872×2912 + 底部 488 px 白带 = <strong>7872×3400</strong>，带上是机型名、5 个色卡、拍摄参数。
+</li>
+</ul>
+<h3>1.2 原厂的两个"相框"概念（别混）</h3>
+<table><thead><tr>
+<th>名字</th>
+<th>是什么</th>
+<th>尺寸</th>
+<th>出处</th>
+</tr></thead><tbody>
+<tr>
+<td>哈苏水印带</td>
+<td>相机通用水印在 XPAN 下加一条底带</td>
+<td>7872×3400</td>
+<td>相机 APS <strong>aps_algo_watermark</strong>；<strong>com.oplus.xpan.hswatermark.height</strong></td>
+</tr>
+<tr>
+<td>hassel_style_xpan_1</td>
+<td>相册里的水印<strong>样式</strong>：白底四边、左上机型+参数、右上 HASSELBLAD、左下 XPAN 字标</td>
+<td>横 8172×4812 / 竖 3212×9772</td>
+<td>相册 APK <strong>assets/watermark_master_styles/</strong></td>
+</tr>
+</tbody></table>
+<p>我们最后做的是后者（1:1 原厂样式），它和"显影实况"能共存。</p>
+<h3>1.3 为什么有些机器没有</h3>
+<p>XPAN 是哈苏联名/营销相关的模式。OPPO/一加把代码和配置都打进 ROM，但用 <strong>com.oplus.feature.xpan.mode.support=0</strong> 关掉；native 侧也不注册。这样同一套相机可以按机型/地区/合作状态开关，不用维护两个分支。</p>
+<p><strong>关键含义</strong>：你不需要"实现 XPAN"，你只需要"把已经存在的东西接上"。</p>
+<hr>
+<h2>2. 我们最终做出来的东西</h2>
+<table><thead><tr>
+<th>能力</th>
+<th>状态</th>
+<th>关键规格 / 证据</th>
+</tr></thead><tbody>
+<tr>
+<td>模式入口</td>
+<td>已验收</td>
+<td>「更多」面板出现 XPAN；模式库 24 项（关掉是 23 项）</td>
+</tr>
+<tr>
+<td>取景</td>
+<td>已验收</td>
+<td>65:24 宽幅、哈苏框、曝光轮、物理滤镜轮</td>
+</tr>
+<tr>
+<td>静态出片</td>
+<td>已验收</td>
+<td>7872×2912；横竖都正常</td>
+</tr>
+<tr>
+<td>全焦段</td>
+<td>已验收</td>
+<td>0.6 / 0.9 / 2 / 2.7 / 6；2×/6× 由「焦段拓展」控制，默认关</td>
+</tr>
+<tr>
+<td>水印带</td>
+<td>已验收</td>
+<td>7872×3400，488 px 底带</td>
+</tr>
+<tr>
+<td>原厂白框</td>
+<td>已验收</td>
+<td>8172×4812（横）/ 3212×9772（竖）</td>
+</tr>
+<tr>
+<td>相机水印设置卡片</td>
+<td>已验收</td>
+<td>XPAN → 设置 → 水印 → HASSELBLAD 组出现「XPAN · 宽幕人生」</td>
+</tr>
+<tr>
+<td>显影实况</td>
+<td>已验收</td>
+<td>2.5 s 显影 + 0.3 s 停留；HEVC/AVC；带快门声</td>
+</tr>
+<tr>
+<td>快门声</td>
+<td>已验收</td>
+<td>静音/振动下也响（独立功能）</td>
+</tr>
+<tr>
+<td>取景净化</td>
+<td>实验</td>
+<td>关小/大遮罩、关显影动画；三个开关默认关</td>
+</tr>
+<tr>
+<td>真 50MP（fType 60）</td>
+<td>实验</td>
+<td>「放宽真 50MP」开关 + 四滑块；默认仍是 63（分箱+放大）</td>
+</tr>
+<tr>
+<td>切后台防黑屏 / 防闪绿</td>
+<td>已修</td>
+<td>见第 7 节</td>
+</tr>
+</tbody></table>
+<p><strong>没有做到的</strong>：真 50MP 默认不开（画质/偏色有历史问题）；大师 RAW 与 XPAN 无关；6× 不是真 200MP（这条别追）。</p>
+<hr>
+<h2>3. 总体架构：两半、四层</h2>
+<h3>3.1 一张图</h3>
+<pre><code>┌─────────────────────────────────────────────────────────────┐
+│ 相机 App  com.oplus.camera                                   │
+│                                                             │
+│  ① 模式列表 dq.e                                             │
+│     问 CameraConfig.getConfigBooleanValue(                   │
+│        &quot;com.oplus.feature.xpan.mode.support&quot;)                │
+│     true → 追加 xpan 行 → 写 mode_data.db(mode_info)         │
+│                                                             │
+│  ② 模式工厂 sm.g4.a(&quot;xpan&quot;)                                  │
+│     同一个 tag true → new um.j3(&quot;xpan&quot;, ...)                 │
+│                                                             │
+│  ③ 模式类 um.j3 extends BaseMode                             │
+│     向 SDK 要 use case / 请求 tag                            │
+└───────────────┬─────────────────────────────────────────────┘
+                │ SDK: ConfigClient.getAllSupportCameraMode()
+                │      JsonParser.parseSupportedMode()
+                ▼
+┌─────────────────────────────────────────────────────────────┐
+│ /odm/etc/camera/config/camera_unit_config  （native 读）      │
+│                                                             │
+│  mode_type_list.rear_main / rear_wide  += &quot;xpan_mode&quot;        │
+│  mode_operation_mode.xpan_mode = &quot;80AC&quot;                      │
+│  usecase_info.xpan_case = [preview / capture_raw10_fullsize  │
+│                            / raw_output / capture_raw10_dol] │
+└───────────────┬─────────────────────────────────────────────┘
+                ▼
+┌─────────────────────────────────────────────────────────────┐
+│ HAL / APS                                                    │
+│  APS captureMode: &quot;xpan&quot; 或 &quot;xpan_parallel&quot;                  │
+│  决策树 → featureType 60（真 50MP QBC）或 63（分箱+放大）     │
+│  APS 算法：hybridraw / oplus_segment / basic_tone /          │
+│            hdr_transform / filter / watermark ...            │
+└───────────────┬─────────────────────────────────────────────┘
+                ▼
+        成片 7872×2912（+ 水印带 / 白框）</code></pre>
+<h3>3.2 四层，缺一不可</h3>
+<table><thead><tr>
+<th>层</th>
+<th>文件/位置</th>
+<th>作用</th>
+<th>缺了会怎样</th>
+</tr></thead><tbody>
+<tr>
+<td>App 配置层</td>
+<td>/odm/etc/camera/config/oplus_camera_config（加密 vendor tag）</td>
+<td>feature.xpan.mode.support 决定 App 是否建入口、是否建模式</td>
+<td>没有入口，或点进去崩</td>
+</tr>
+<tr>
+<td>native 模式层</td>
+<td>camera_unit_config（明文 JSON）</td>
+<td>决定 SDK 报不报 xpan_mode、capture 模式号、建流组合</td>
+<td>入口在但建不了会话；取景冻住/黑</td>
+</tr>
+<tr>
+<td>模式库层</td>
+<td>/data/user/0/com.oplus.camera/databases/mode_data.db</td>
+<td>存模式面板的行；<strong>只在库不存在/初始化时重建</strong></td>
+<td>开关切了入口不出现/不消失</td>
+</tr>
+<tr>
+<td>APS/HAL 层</td>
+<td>algo_switch_config、preview_decision_config、libAlgoInterface.so / libAlgoProcess.so</td>
+<td>决定出片链、帧数、fType、水印/滤镜</td>
+<td>能预览不能出片，或出片崩</td>
+</tr>
+</tbody></table>
+<h3>3.3 为什么两半必须同时开</h3>
+<ul>
+<li><strong>tag=1，native 没注册</strong>：模式列表里有 XPAN，um.j3 也构造了；但 SDK 拿到的支持模式里没有它，建会话时找不到对应 use case → 取景冻住（我们的现象：预览正常、所有按钮无响应，force-stop 重开仍复现）。
+</li>
+<li><strong>native 注册了，tag=0</strong>：App 不建入口、不建模式；native 认识也没用。
+</li>
+<li><strong>两半都开，模式库没重建</strong>：入口不出现。mode_data.db 只在"文件不存在/初始化"时重建，健康库不会补插被删的行。所以开关切换必须删库。
+</li>
+</ul>
+<h3>3.4 软件栈（我们这台）</h3>
+<ul>
+<li>相机 <strong>com.oplus.camera</strong> 7.006.120，APK 与 artifacts/OplusCamera_7.006.120.apk 同 SHA-256。
+</li>
+<li>相册 <strong>com.coloros.gallery3d</strong> 17.10.7。
+</li>
+<li>HAL：/odm/lib64/libAlgoInterface.so、libAlgoProcess.so、camera.oemlayer.v2.so。
+</li>
+<li>root：KernelSU + LSPosed；模块 APK 包名 local.zk.camera（源码包 local.jiege.*）。
+</li>
+<li>所有系统改动都是<strong>内存 bind mount</strong>，不写分区。
+</li>
+</ul>
+<hr>
+<h2>4. 移植前先侦察一加 15</h2>
+<h3>4.1 我们已经看到的（PLK110 17.0.1.201）</h3>
+<table><thead><tr>
+<th>检查项</th>
+<th>结果</th>
+<th>证据等级</th>
+</tr></thead><tbody>
+<tr>
+<td>10 条 XPAN 相关 vendor tag（1 条 feature + 9 条 com.oplus.xpan.*）</td>
+<td>全在；support=0</td>
+<td>[静态]</td>
+</tr>
+<tr>
+<td>algo_switch_config 的 xpan 节</td>
+<td>预览/拍照都有，内容与 lafa 相同</td>
+<td>[静态]</td>
+</tr>
+<tr>
+<td>preview_decision_config</td>
+<td>有 APS_CAPMODE_XPAN，无 xpan_parallel、无 HQRAW</td>
+<td>[静态]</td>
+</tr>
+<tr>
+<td>master 能力</td>
+<td>master.mode.version=2.0、master.mode.aps.parallel.support=1、SAT 配置在</td>
+<td>[静态]（来自 artifacts/plk110/README.md）</td>
+</tr>
+<tr>
+<td>HAL 库代际</td>
+<td>libAlgoInterface.so 78.9 MB vs lafa 79.3 MB，同代同平台</td>
+<td>[静态]</td>
+</tr>
+<tr>
+<td>camera_unit_config / 相机 APK</td>
+<td>未取得</td>
+<td>[未知]</td>
+</tr>
+</tbody></table>
+<h3>4.2 你要在设备上确认的 12 项</h3>
+<p>按顺序做，全部只读，不需要拆机：</p>
+<table><thead><tr>
+<th>#</th>
+<th>查什么</th>
+<th>怎么查</th>
+<th>判据</th>
+</tr></thead><tbody>
+<tr>
+<td>1</td>
+<td>机型/系统/相机版本</td>
+<td>adb shell getprop ro.product.model；dumpsys package com.oplus.camera 里看 versionName</td>
+<td>记录基线</td>
+</tr>
+<tr>
+<td>2</td>
+<td>相机 APK 路径</td>
+<td>adb shell pm path com.oplus.camera</td>
+<td>通常在 /product/app/... 或 /my_stock/...</td>
+</tr>
+<tr>
+<td>3</td>
+<td>XPAN 类在不在</td>
+<td>jadx/REA 搜 com.oplus.camera.feature.xpan、XPanViewManager、EventMessageXpanUIState</td>
+<td>有 80+ 个匹配 = 代码齐</td>
+</tr>
+<tr>
+<td>4</td>
+<td>模式类</td>
+<td>搜 extends BaseMode、日志 TAG XPanViewManager</td>
+<td>找到 um.j3 的对应类</td>
+</tr>
+<tr>
+<td>5</td>
+<td>0 字节资源</td>
+<td>unzip -l 相机.apk，筛 size=0</td>
+<td>统计 0 字节条目；XPAN 相关通常几十张</td>
+</tr>
+<tr>
+<td>6</td>
+<td>vendor tag</td>
+<td>解 oplus_camera_config，搜 xpan</td>
+<td>至少 10 条；support 是多少</td>
+</tr>
+<tr>
+<td>7</td>
+<td>native 模式表</td>
+<td>cat /odm/etc/camera/config/camera_unit_config</td>
+<td>mode_type_list 有没有 xpan_mode</td>
+</tr>
+<tr>
+<td>8</td>
+<td>capture 模式号</td>
+<td>同上，看 mode_operation_mode.xpan_mode</td>
+<td>有就是捡到；没有就补 80AC 试</td>
+</tr>
+<tr>
+<td>9</td>
+<td>use case</td>
+<td>同上，看 usecase_info.xpan_case</td>
+<td>没有就补 4 条 var_camera</td>
+</tr>
+<tr>
+<td>10</td>
+<td>APS 算法节</td>
+<td>解 oplus_camera_algo_switch_config，搜 "mode":"xpan"</td>
+<td>有预览+拍照两节 = APS 认识</td>
+</tr>
+<tr>
+<td>11</td>
+<td>决策树代际</td>
+<td>解 oplus_camera_preview_decision_config，搜 XPAN_PARALLEL / APS_CAPMODE_XPAN</td>
+<td>有 parallel = 新树；只有 XPAN = 老树</td>
+</tr>
+<tr>
+<td>12</td>
+<td>相册相框素材</td>
+<td>解相册 APK，看 assets/watermark_master_styles/hassel_style_xpan_1.json；搜 drawable xpan_watermark_dark / hasselblad_watermark_dark</td>
+<td>有 = 相框可以零代码先试</td>
+</tr>
+</tbody></table>
+<h3>4.3 三分钟判断"能不能移植"</h3>
+<p>只要 3、6、7、10 四项里有任意一项缺失，就不是"开个开关"的事：</p>
+<ul>
+<li><strong>3 缺</strong>（没有 XPAN 类）→ 这台机器的相机分支不带 XPAN，工作量会翻几倍，建议先放弃。
+</li>
+<li><strong>6 缺</strong>（没有 vendor tag）→ 入口门控找不到，可能要用别的 tag 或直接 hook 工厂；风险高。
+</li>
+<li><strong>7 缺</strong>（native 没注册）→ 正常，补配置即可。
+</li>
+<li><strong>10 缺</strong>（APS 没有 xpan 节）→ 出片链要自己接，难度最高。
+</li>
+</ul>
+<p><strong>一加 15 的 6/10 我们已经从 ROM 侧确认存在；3 需要你从相机 APK 里确认，7 需要你 pull 设备。</strong></p>
+<h3>4.4 工具与命令（可直接抄）</h3>
+<pre><code class="language-bash"># 1) 拉相机 APK
+adb shell pm path com.oplus.camera
+adb pull /product/app/OplusCamera/OplusCamera.apk ./OplusCamera.apk
+
+# 2) 看 XPAN 类和 0 字节资源
+unzip -l OplusCamera.apk | grep -i xpan | head -50
+unzip -l OplusCamera.apk | awk &#x27;$1==0 {print}&#x27; | wc -l
+
+# 3) 拉配置（需要 root）
+adb shell su -c &#x27;ls -l /odm/etc/camera/config/&#x27;
+adb shell su -c &#x27;cat /odm/etc/camera/config/camera_unit_config&#x27; &gt; camera_unit_config.json
+adb pull /odm/etc/camera/config/oplus_camera_config ./oplus_camera_config.enc
+adb pull /odm/etc/camera/config/oplus_camera_algo_switch_config ./algo_switch.enc
+adb pull /odm/etc/camera/config/oplus_camera_preview_decision_config ./decision.enc
+adb pull /odm/lib64/libOplusSecurity.so ./libOplusSecurity.so
+
+# 4) 解加密配置（我们仓库的离线解密器；需要 unicorn）
+python3 tools/rom/oplus_decrypt.py libOplusSecurity.so oplus_camera_config.enc oplus_camera_config.json
+python3 tools/rom/oplus_decrypt.py libOplusSecurity.so algo_switch.enc algo_switch.json
+python3 tools/rom/oplus_decrypt.py libOplusSecurity.so decision.enc decision.json
+
+# 5) 搜关键项
+python3 -c &quot;import json;d=json.load(open(&#x27;oplus_camera_config.json&#x27;));[print(r) for r in d if &#x27;xpan&#x27; in r.get(&#x27;VendorTag&#x27;,&#x27;&#x27;).lower()]&quot;
+grep -o &#x27;&quot;mode&quot;[^,]*xpan[^,]*&#x27; algo_switch.json
+grep -c &#x27;APS_CAPMODE_XPAN&#x27; decision.json
+grep -c &#x27;APS_CAPMODE_XPAN_PARALLEL&#x27; decision.json</code></pre>
+<blockquote><p>oplus_decrypt.py 的原理：这些配置被 libAlgoProcess!apsDecryptBuff 包了一层，实际是 dlopen libOplusSecurity.so 调 decode(buf+4, len-8, 1)。脚本用 unicorn 在 x86 上模拟 AArch64 的 decode()，不需要手机。</p></blockquote>
+<h3>4.5 先备份这五样</h3>
+<ol>
+<li>原厂 camera_unit_config（文件 + md5）。
+</li>
+<li>mode_data.db（含 -journal/-wal/-shm）。
+</li>
+<li>files/photo_watermark/ 整个目录。
+</li>
+<li>files/jiege/（如果你之前有别的功能）。
+</li>
+<li>当前相机 APK 的版本号 + SHA-256，以及相册版本。
+</li>
+</ol>
+<hr>
+<h2>5. 实施步骤（按顺序，每步都有通过标准和回滚）</h2>
+<h3>5.0 MVP 与完整路径</h3>
+<ul>
+<li><strong>MVP</strong>：Step 0 → 1 → 2 → 3 → 4 → 5（只求能出 7872×2912 静态图）。
+</li>
+<li><strong>完整</strong>：MVP → 6（如需）→ 7（可选）→ 8 → 9（可选）→ 10 → 11。
+</li>
+<li>建议每完成一步就提交一次 Git/备份一次配置；不要攒着一起上。
+</li>
+</ul>
+<h3>Step 0：环境、备份、回滚</h3>
+<p><strong>目的</strong>：保证任何一步失败都能回到原厂。</p>
+<ol>
+<li>root（KernelSU/Magisk）+ LSPosed 可用；相机能正常启动。
+</li>
+<li>备份（见 4.5）。
+</li>
+<li>准备一个"一键还原"：
+<ul>
+<li>卸载 LSPosed 模块 → force-stop 相机 → 重开 = 回到原厂 App 行为；</li>
+<li>umount 掉 bind 挂载 / 重启 = 回到原厂 native 配置；</li>
+<li>删 mode_data.db → 重开 = 重建原厂模式列表。</li>
+</ul>
+</li>
+<li>相机租约/占用：改配置、装 APK、点屏前先确认没有别的窗口在用相机。
+</li>
+</ol>
+<p><strong>通过标准</strong>：你能在 5 分钟内把机器恢复到"没有 XPAN、相机正常"的状态。 <strong>回滚</strong>：见上。</p>
+<h3>Step 1：打开 App 门</h3>
+<p><strong>目的</strong>：让相机愿意创建 XPAN 模式、愿意把它列进模式面板。</p>
+<p>三处（都在相机进程里）：</p>
+<ol>
+<li><strong>CameraConfig.getConfigBooleanValue("com.oplus.feature.xpan.mode.support")</strong> → 答 <strong>true</strong>。
+</li>
+<li><strong>CameraConfig.m(int, String)</strong>（或同类读 int 配置的方法）读 <strong>com.oplus.xpan.mode.version</strong> → 答 <strong>3</strong>。版本 2 是缺省；3 会多一路 7872×2912 / format 35 的 YUV 拍照输出，我们靠它建会话。
+</li>
+<li><strong>CameraConfigHelper.isUseXpanMultiFrame()</strong> → 答 <strong>true</strong>。原因：XpanMode.getSurfaceUseCase 在没有 master V1、也没有 multiFrame 时会退回 simple_photo_case；答 true 才会走 xpan_case。
+</li>
+</ol>
+<p>然后处理模式库：</p>
+<pre><code class="language-java">// 相机进程启动早期
+File db = new File(&quot;/data/user/0/com.oplus.camera/databases/mode_data.db&quot;);
+// 库里没有 xpan 行 → 删库（含 -journal/-wal/-shm），让相机重建
+// 库里有 xpan 行 → 不动</code></pre>
+<p><strong>通过标准</strong>：</p>
+<ul>
+<li>相机「更多」面板出现 XPAN 入口；
+</li>
+<li>mode_data.db 的 mode_info 里能查到 mode_name='xpan'（我们重建后是 id 28 / position_mode_panel / rank 15；你机器上由构建器给，别硬编码）；
+</li>
+<li>点进去不闪退（如果闪退，先看 Step 3 的 0 字节资源）。
+</li>
+</ul>
+<p><strong>失败排查</strong>：</p>
+<ul>
+<li>只有入口、点进去闪退 → 90% 是 0 字节 drawable，去 Step 3。
+</li>
+<li>连入口都没有 → tag 没生效（确认 hook 的是相机进程的 classloader）、或模式库没重建。
+</li>
+<li>入口有、点进去冻住 → native 配置没挂/不完整，去 Step 2。
+</li>
+</ul>
+<p><strong>回滚</strong>：关开关 + 删模式库 + 重开相机；或卸载模块。</p>
+<h3>Step 2：注册 native 模式</h3>
+<p><strong>目的</strong>：让 SDK 的 mode_type_list 报出 xpan_mode，并给 HAL 一个能建流的 capture 模式号和 use case。</p>
+<p>在<strong>你自己的</strong> camera_unit_config 上做加法（不要用我们的文件）：</p>
+<pre><code class="language-json">{
+  &quot;mode_type_list&quot;: {
+    &quot;rear_main&quot;: [ &quot;...原有...&quot;, &quot;xpan_mode&quot; ],
+    &quot;rear_wide&quot;: [ &quot;...原有...&quot;, &quot;xpan_mode&quot; ]
+  },
+  &quot;mode_operation_mode&quot;: {
+    &quot;xpan_mode&quot;: &quot;80AC&quot;
+  },
+  &quot;usecase_info&quot;: {
+    &quot;xpan_case&quot;: [
+      { &quot;preview&quot;: &quot;var_camera&quot; },
+      { &quot;capture_raw10_fullsize&quot;: &quot;var_camera&quot; },
+      { &quot;raw_output&quot;: &quot;var_camera&quot; },
+      { &quot;capture_raw10_dol&quot;: &quot;var_camera&quot; }
+    ]
+  }
+}</code></pre>
+<p>要点：</p>
+<ul>
+<li><strong>只注册 rear_main 也能先跑 1×</strong>；rear_wide 是为了 0.6× 超广不崩建流。我们的 hasNativeConfig 守卫要求两者都在，你可以按需要放宽。
+</li>
+<li><strong>80AC 是 XPAN 的 capture 模式号</strong>；lafa、X10（PMX110）、X9 Ultra（PMA110）都是它。如果 HAL 不认，先用 8001（普通拍照）对照，看是模式号问题还是配置问题。
+</li>
+<li><strong>xpan_case 用 RAW10 全尺寸四件套</strong>。我们试过 YUV capture（capture_yuv），会触发 Raw2rawCrop / HAL abort；改 capture_raw10_fullsize + raw_output + capture_raw10_dol 才通。
+</li>
+<li><strong>不要加 rear_sat</strong>。XPAN 是单摄会话。
+</li>
+<li><strong>不要照抄 X10 的 tuning_data_raw / 3dol</strong>。我们在 lafa 上实测那两项会让预览一直 "not ready"、按不动快门（第 128 轮）。
+</li>
+<li><strong>XPAN 不需要改 camera_unit_feature_config.protobuf</strong>——我们没改；如果新机的模式列表还查特性表，再补。
+</li>
+</ul>
+<p>挂载（bind mount，不写分区）：</p>
+<pre><code class="language-bash"># 以 root 执行
+cp camera_unit_config /data/local/tmp/xpan_camera_unit_config
+chmod 644 /data/local/tmp/xpan_camera_unit_config
+chcon u:object_r:vendor_configs_file:s0 /data/local/tmp/xpan_camera_unit_config
+mount --bind /data/local/tmp/xpan_camera_unit_config /odm/etc/camera/config/camera_unit_config
+# 校验
+md5sum /odm/etc/camera/config/camera_unit_config</code></pre>
+<p><strong>通过标准</strong>：</p>
+<ul>
+<li>cat /odm/.../camera_unit_config 里能看到 xpan_mode、80AC、xpan_case；
+</li>
+<li>进 XPAN 后取景不冻、按钮有响应；
+</li>
+<li>相机日志里能看到 XPAN 会话创建，没有 Unsupported set of inputs/outputs / not ready。
+</li>
+</ul>
+<p><strong>失败排查</strong>：</p>
+<ul>
+<li>取景冻住 → 配置没挂上/被别的层覆盖（bind-on-bind）；mount | grep camera_unit_config 看层数。
+</li>
+<li>黑屏 → 会话建了但预览输出不对；看 dumpsys media.camera 的流尺寸/格式。
+</li>
+<li>快门按不动 → xpan_case 或 stream number 不对。
+</li>
+</ul>
+<p>我们的模块脚本 <strong>bin/xpan.sh</strong> 把开关切换做成四步：am force-stop 相机 → 按 config/xpan 选 payload 挂 unit 配置 → md5 校验 → 删 mode_data.db；切换后重开相机才重建入口。手动实验可以不做脚本，但顺序不能反。</p>
+<p><strong>回滚</strong>：umount 目标（可能有多层，逐层卸）→ 重启相机。<strong>注意</strong>：/odm 是只读分区，bind 只在内存里，重启即消失。</p>
+<h3>Step 3：补 0 字节 UI 资源</h3>
+<p><strong>目的</strong>：让 XPAN 的曝光轮/滤镜轮/指示器能 inflate，不闪退。</p>
+<p>我们的数据（lafa）：相机 APK 里 XPAN 相关 drawable 753 项，其中 <strong>49 张被原厂裁成 0 字节</strong>；全包 141 个 0 字节条目，138 个在 res/。关键那张 <strong>xpan_triangle_indicator_with_shadow_bg</strong>（0x7f080a2a）是 0 字节 webp，它的 layer-list 父项 0x7f080a29 inflate 时抛 "item tag requires a drawable"，直接带走 Activity。</p>
+<p>做法（我们用的）：</p>
+<ol>
+<li>从参考机 APK（同代、带 XPAN 的包）导出这 49 张真图；
+</li>
+<li>放进模块 APK 的 assets/xpan_res/，配一个 index.json（资源 ID → 文件名）；
+</li>
+<li>hook <strong>androidx.core.content.a$a.b(Context, int)</strong>（ContextCompat.getDrawable 的桥）和 <strong>Resources.getDrawable(int, Theme)</strong>；命中已知 ID 时，从<strong>模块 APK 的 zip</strong> 里读图解码，返回 BitmapDrawable。
+<ul>
+<li>注意：相机进程看不到模块 APK 的 classloader 资源，必须自己 ZipFile 读 assets/xpan_res/...。</li>
+</ul>
+</li>
+<li>对 layer-list 那张（0x7f080a29）直接返回子图，绕开 inflate。
+</li>
+</ol>
+<p><strong>通过标准</strong>：点 XPAN 不闪退；曝光轮/滤镜轮/取景框正常显示。 <strong>失败排查</strong>：logcat | grep XpanAssets 看 hook 是否装上、资源 ID 是否命中；Resources.getDrawable 的 hook 可能被厂商 ROM 的 Resources 子类绕过。 <strong>回滚</strong>：关开关 + 重开相机。</p>
+<blockquote><p>一加 15 的 0 字节清单和资源 ID 会不同。用 unzip -l 找 0 字节条目，用 aapt2 dump resources 或 arsc 工具把 ID 和文件名对上；参考机最好选同代 OPPO/一加带 XPAN 的包（X10 Pro Max 或 Find X9 Ultra）。</p></blockquote>
+<h3>Step 4：第一次进模式</h3>
+<p><strong>目的</strong>：确认入口、预览、按钮都正常，再谈出片。</p>
+<p>检查清单：</p>
+<ul>
+<li>模式面板出现 XPAN；
+</li>
+<li>进模式不闪退、不冻屏；
+</li>
+<li>预览是 65:24，不是拉伸/黑边；
+</li>
+<li>曝光轮能转、滤镜轮能翻；
+</li>
+<li>按快门有反应（先不管成片）。
+</li>
+</ul>
+<p><strong>常见现象</strong>：</p>
+<ul>
+<li><strong>预览冻住</strong>：native 配置不全（Step 2）。
+</li>
+<li><strong>闪退</strong>：0 字节资源（Step 3）或 master 标签依赖（见第 7 节坑 7）。
+</li>
+<li><strong>预览黑</strong>：会话/格式不对，或者 HDR 纹理没重建（见第 7 节坑 10）。
+</li>
+<li><strong>预览绿几帧</strong>：GL 纹理 ID 为 0（见第 7 节坑 10）。
+</li>
+</ul>
+<h3>Step 5：打通出片链路</h3>
+<p><strong>目的</strong>：按下快门能落一张 7872×2912 的图。</p>
+<p>先判断你的机器属于哪一代：</p>
+<table><thead><tr>
+<th>判据</th>
+<th>新树（lafa 这代）</th>
+<th>老树（PLK110 17.0.1.201）</th>
+</tr></thead><tbody>
+<tr>
+<td>决策配置里有 APS_CAPMODE_XPAN_PARALLEL</td>
+<td>有</td>
+<td>无</td>
+</tr>
+<tr>
+<td>决策配置里有 ALGO_HYBRIDRAW_MASTER_HQRAW 的 XPAN 入口</td>
+<td>有</td>
+<td>无</td>
+</tr>
+<tr>
+<td>algo_switch_config 里有 "mode":"xpan_parallel"</td>
+<td>参考机有，lafa 原厂无（我们注入）</td>
+<td>无</td>
+</tr>
+<tr>
+<td>XPAN 采集</td>
+<td>xpan_parallel + HybridRAW 多帧</td>
+<td>APS_CAPMODE_XPAN + 单算法 basic tone（推测）</td>
+</tr>
+</tbody></table>
+<p><strong>新树（我们这台）要做的</strong>：</p>
+<ol>
+<li>把 <strong>com.oplus.xpan.mode.aps.parallel.support</strong> 答 true；
+</li>
+<li>在 AlgoSwitchConfig 里把 xpan@* 复制成 xpan_parallel@*，并补算法： aps_algo_hybridraw、aps_algo_oplus_segment、aps_algo_mask_refine、aps_algo_basic_tone、aps_algo_hdr_transform、aps_algo_mfnr、aps_algo_cfr、aps_algo_upscale、aps_algo_rotate_mirror、aps_algo_filter、aps_algo_watermark；
+</li>
+<li>在 <strong>APSClient.fillDecisionResult</strong> 的结果里，给 xpan_parallel 的算法链补 aps_algo_oplus_segment（放在 hybridraw 之前）；
+</li>
+<li>让 <strong>ULTRA_HDR_ENABLE / mbUltraHdrEnable</strong> 在 XPAN 下为 on；
+</li>
+<li>如果 getSurfaceUseCase 退回 simple_photo_case，用 Step 1 的 multiFrame hook。
+</li>
+</ol>
+<p><strong>老树（一加 15 可能）</strong>：先<strong>不要</strong>注入 xpan_parallel。让 stock "mode":"xpan" 走；观察 APS 日志里的 captureMode 是 xpan 还是 xpan_parallel，再决定要不要补。老树的 xpan 节只有 filter/watermark/rotate_mirror/upscale=0，出片可能是单帧/少帧；先接受，再谈多帧。</p>
+<p><strong>通过标准</strong>：</p>
+<ul>
+<li>成片 7872×2912（或带水印带 7872×3400）；
+</li>
+<li>文件能正常解码，亮度/颜色不离谱；
+</li>
+<li>0.6× / 1× / 2.7× 都能出（2×/6× 看开关）；
+</li>
+<li>连拍/重复拍不崩。
+</li>
+</ul>
+<p><strong>失败排查</strong>：</p>
+<ul>
+<li>快门后闪退 → 看 tombstone；我们踩过三处 native 空指针（见 Step 6）。
+</li>
+<li>出片小/糊 → 读的是临时帧；等 10–30 s 再拉。
+</li>
+<li>出片全黑/全白 → 会话/格式/算法链不对；先回到 1× 单张。
+</li>
+<li>HAL abort / Unsupported set of inputs/outputs → use case/stream 表不对；回 Step 2。
+</li>
+</ul>
+<h3>Step 6：native 崩溃补链（只在需要时）</h3>
+<p><strong>目的</strong>：当 XPAN 的 capMode 走进 lafa 的 HybridRAW 分支，而某些结构体只在参考机路径上分配时，补上它们。</p>
+<p>我们踩到的三处（lafa，capMode=34 / xpan_parallel）：</p>
+<ol>
+<li><strong>Stage1PostProcCl::process + 2080</strong>，pFaceMask / pSkyMask 为空 → 在 hybridRawProcessStageOneRawAlign 里补 hybridrawInitRemapTableInfo(..., 1024, 768, 1, true)。
+</li>
+<li><strong>hybridRawProcessStageOne + 7844</strong>，light_up_coeff 空 → 指向一个静态 5 元 0.0f 数组兜底。
+</li>
+<li><strong>cropResizeTwoStep + 740</strong>，inParams+0x908 等为空 → 把 enhance 分支的 b1 置 false，走普通 resize。
+</li>
+</ol>
+<p><strong>重要</strong>：这些偏移/结构是 lafa 这版 libAlgoProcess.so 的，<strong>换机器/换版本必须重新用 tombstone + REA 定位</strong>。思路是通用的：崩溃点是某个 mask/参数指针为空 → 找到它在参考机路径上哪里分配 → 在 XPAN 分支补同样的初始化。</p>
+<p><strong>通过标准</strong>：0.6/1/3× 连续拍不崩；tombstone 计数不增加。 <strong>回滚</strong>：去掉对应 hook 编译即可；这些 hook 只应在 XPAN 的 capMode 下生效。</p>
+<h3>Step 7：真 50MP（可选，实验性）</h3>
+<p><strong>先判断你的树有没有这条路</strong>：在决策配置里搜 <strong>ALGO_HYBRIDRAW_MASTER_HQRAW</strong>，看它的 condition 里有没有 <strong>APS_CAPMODE_XPAN_PARALLEL</strong>。没有就跳过这一节。</p>
+<p>lafa 的机制（简述）：</p>
+<ul>
+<li>原厂 HQRAW 节点的 or 第 3 支就是 XPAN；命中后由 plan[6] 给 HR_PSL_QBC + QUADBAYER(60) + bracket 35，4 帧 8192×6144。
+</li>
+<li>我们的默认补丁把这 50 字节（"eq2":["captureMode","APS_CAPMODE_XPAN_PARALLEL"],）删掉，XPAN 落到链尾 ALGO_HYBRIDRAW_NIGHT → 63 / 28 / 8 帧 4096×3072 + 放大。
+</li>
+<li>「放宽真 50MP」开关打开后，native 把 XPAN 入口和 plan[6] 改成按用户四阈值比较：ISO &lt; X、亮度 &gt; L、夜景亮度 &gt; N、反差 &lt; D；默认值就是原厂门槛（1650 / 420 / 380 / 1.5）。
+</li>
+<li>真 50MP 路径还会把 HAL 会话类型从 0x80AC 换成 0x8001（用拍照档的标定），否则暗部偏紫。
+</li>
+</ul>
+<p><strong>对应代码</strong>：lafa 的 native 补丁在 lafa-port/app/src/main/cpp/natural_mode.cpp 的 patchXpanSkipHqraw()；四阈值替换在 lafa-port/app/src/main/cpp/xpan_limits.h；离线回归用 tools/xpan_tree.py 和 tools/xpan_limits_test/。</p>
+<p><strong>为什么默认关</strong>：60 路径有偏紫、细节更软的历史；不同场景/版本表现不稳定。把它做成开关，默认 63，是负责任的做法。</p>
+<p><strong>验收判据</strong>：MakerNote fType=60、bkMode=35、节点 ALGO_HYBRIDRAW_MASTER_HQRAW、4 帧（亮场）；ISO 2000 暗场 6 帧。只看尺寸会被骗（63 也写 7872×2912）。</p>
+<h3>Step 8：相框与水印</h3>
+<p><strong>目的</strong>：1:1 复刻原厂 hassel_style_xpan_1 白框，或至少保留哈苏水印带。</p>
+<p><strong>零代码先试</strong>：让相机进 XPAN → 设置 → 水印，看 HASSELBLAD 组有没有 XPAN 卡片；相册编辑里看有没有 XPAN 样式。一加 15 的相册如果有这个样式，可能直接可用。</p>
+<p><strong>要自己做的话</strong>：</p>
+<ol>
+<li>从相册 APK 取 assets/watermark_master_styles/hassel_style_xpan_1.json + 两张字标（xpan_watermark_dark、hasselblad_watermark_dark）。
+</li>
+<li>把 JSON 的 bitmapSourceType 从 0 改成 3（从文件读），bitmap 指向 PNG；连同 PNG 放进相机 files/photo_watermark/hassel_style_xpan_1/。
+</li>
+<li>把水印槽指向这个样式：pref_ai_master_watermark_photo_style_id（+ backup、open、capture switch）。
+</li>
+<li>因为相机全 App 共用一条水印槽，要做<strong>进出模式换碟</strong>：进 XPAN 保存"其他"槽、换上 XPAN 槽；离开 XPAN 反向恢复。样式文件也要备份/恢复（相机会删非选中样式的资源目录）。
+</li>
+<li>相机设置页的卡片：hook <strong>WatermarkCameraSection.U0()</strong>（或同类"是否显示 XPAN 卡片"的方法），在页面组装后按 XPAN 会话答 true；会话标志从 Intent extra <strong>ai_master_watermark_mode_name == "xpan"</strong> 取。
+</li>
+</ol>
+<p><strong>尺寸</strong>：横 8172×4812、竖 3212×9772（我们的实测；样式参数 baseImageSize=291、边距 15/95）。</p>
+<p><strong>通过标准</strong>：白框四边、左上机型+参数、右上 HASSELBLAD、左下 XPAN；画面不裁不拉伸；普通/大师/POP/GR 的水印不变。 <strong>回滚</strong>：删样式目录 + 恢复槽位 + 关开关。</p>
+<h3>Step 9：显影实况（可选，工作量最大）</h3>
+<p><strong>目的</strong>：XPAN 照片在相册里长按照片时，播放"负片显影成照片"的 2.5 s 动画，外面是白框。</p>
+<p>原厂在参考机上有显影实况；lafa 的 XPAN 只写静态图，没有可用的实况片段，我们自建了编码器：</p>
+<ul>
+<li>从 APS 水印合成入口 <strong>MasterWatermarkAssembler.assemble</strong> 拿"干净原图"（无框），存盘；
+</li>
+<li>每次相机写 XPAN JPEG（先快速图、后最终图）时，把实况片段挂上去；
+</li>
+<li>匹配：干净图 vs 带框图裁切区，先 1/8 缩略图，再降到 <strong>32×12（横）/12×32（竖）低频块均值</strong>，阈值 25.0（高频纹理不会误杀）；
+</li>
+<li>编码：长边 2160、30 fps、2.5 s 显影 + 0.3 s 停留、HEVC/AVC、约 0.4 bpp、静音；
+</li>
+<li>写 <strong>lpex</strong> box（LivePhotoExtension JSON：videoSize / cropRect / originPhotoSize / photoCropRect）；
+</li>
+<li>音轨：把相机自己的 <strong>raw/camera_xpan_shutter_sound</strong> 解码后重编码成 AAC 塞进去。
+</li>
+</ul>
+<p><strong>为什么自建</strong>：原厂 il.i / GenerateVideoThread 那条路在 lafa 上是残的（底层回调不触发）。如果一加 15 的原厂实况链是完整的，优先用原厂，不要自建。</p>
+<p><strong>通过标准</strong>：相册里长按照片能播放；关掉水印时干净图正确；普通照片实况不受影响；连拍不 OOM。 <strong>风险</strong>：内存/编码器兼容性/相册版本差异；这是整份文档里最不值得先做的部分。</p>
+<h3>Step 10：手感项（可选）</h3>
+<ul>
+<li><strong>焦段</strong>：XPAN 走"原生档 + 关数码裁切"：0.875（21mm）、2.7（65mm）；2×/6× 用开关控制；6× 需要把 XPAN 的模式倍率上限从 3.0 抬到 6.0。
+</li>
+<li><strong>快门声</strong>：原厂 XPAN 快门音在 <strong>raw/camera_xpan_shutter_sound</strong>；静音/振动下也要响，需要单独走闹钟音轨（见我们的 ShutterSound，与 XPAN 无关）。
+</li>
+<li><strong>取景净化</strong>：三个开关——关小遮罩、关大遮罩、关显影动画；实现是 GL mask 的开口/圆角改写 + CoverDrawable 跳过动画。默认关。
+</li>
+</ul>
+<h3>Step 11：回归与收尾</h3>
+<p>必测：</p>
+<ul>
+<li>普通照片 1× / 0.9× / 2× / 2.7× / 3×；
+</li>
+<li>哈苏超清 50MP；
+</li>
+<li>大师（如果开了）；
+</li>
+<li>POP / GR（如果开了）；
+</li>
+<li>录像、实况、水印；
+</li>
+<li>冷启动直接还原到 XPAN（上次模式是 xpan）；
+</li>
+<li>切后台/多任务回来；
+</li>
+<li>设置页进出；
+</li>
+<li>卸载模块/重启后回到原厂。
+</li>
+</ul>
+<p>收尾：删 marker、删 /data/local/tmp 里的临时文件、停相机、还租约、写交接。</p>
+<hr>
+<h2>6. 代码地图：lafa 的名字 → 语义 → 新机怎么找</h2>
+<blockquote><p>混淆类名每版都会变。<strong>不要硬编码类名</strong>；用字符串、日志 TAG、方法签名、调用关系去定位。</p></blockquote>
+<table><thead><tr>
+<th>功能</th>
+<th>lafa 落点</th>
+<th>关键锚点</th>
+<th>新机怎么找</th>
+</tr></thead><tbody>
+<tr>
+<td>入口/门控</td>
+<td>XpanPort</td>
+<td>com.oplus.feature.xpan.mode.support；CameraConfig.getConfigBooleanValue；CameraConfig.m(int,String)；CameraConfigHelper.isUseXpanMultiFrame；dq.e；sm.g4.a</td>
+<td>搜字符串 feature.xpan.mode.support，找它的两个读取点；搜 XPanViewManager 找模式类</td>
+</tr>
+<tr>
+<td>模式库</td>
+<td>XpanPort.rebuildModeDbIfRowMissing</td>
+<td>mode_data.db、mode_info、mode_name='xpan'</td>
+<td>直接 SQLite 看表结构</td>
+</tr>
+<tr>
+<td>UI 资源</td>
+<td>XpanAssets</td>
+<td>androidx.core.content.a$a.b；Resources.getDrawable；0 字节条目</td>
+<td>反编译资源表，找 XPAN drawable；抓 ResourcesNotFound / inflate 异常</td>
+</tr>
+<tr>
+<td>APS 算法</td>
+<td>XpanRawPipeline</td>
+<td>AlgoSwitchConfig.parseConfigData；sPreviewConfigMap / sCaptureConfigMap；APSClient.fillDecisionResult；mCaptureMode / mApsAlgoFlag；UConfigureKeys.ULTRA_HDR_ENABLE；XpanMode.createRequestTag</td>
+<td>搜 xpan_parallel、APS_CAPMODE_XPAN、AlgoSwitchConfig</td>
+</tr>
+<tr>
+<td>HAL 会话</td>
+<td>XpanHalOperationMode</td>
+<td>android.hardware.camera2.params.SessionConfiguration 构造；0x80AC→0x8001</td>
+<td>搜 SessionConfiguration 的构造 hook；看 dumpsys media.camera 的 operation_mode</td>
+</tr>
+<tr>
+<td>HDR 指令补丁</td>
+<td>XpanHdrGate + natural_mode.cpp</td>
+<td>libAlgoInterface.so；hdrTransformRegister、hdrTransformProcessSrc、hdrTransformProcessFinal、hdrTransformRefProcess、hybridRawProcessStageOne、hybridRawGetMetadataV3、doBasicToneProcessV1</td>
+<td>先别做；确需时按函数名/字节签名找</td>
+</tr>
+<tr>
+<td>预览修复</td>
+<td>XpanPort 内部</td>
+<td>bo.h1#s/R；com.oplus.camera.common.gl.i#k；zf.u#effectProcess；wg.g#newTextures</td>
+<td>看 GL 线程、ExtTexture、HdrTransformTexturePreview</td>
+</tr>
+<tr>
+<td>实况</td>
+<td>XpanLivePhoto</td>
+<td>MasterWatermarkAssembler.assemble；OLiveCreator；src.image；lpex</td>
+<td>搜 OLiveCreator、LivePhotoExtension、src.image</td>
+</tr>
+<tr>
+<td>显影编码</td>
+<td>XpanDevelopingVideo / XpanLiveExtension / XpanShutterAudio</td>
+<td>MediaCodec、MediaMuxer、camera_xpan_shutter_sound</td>
+<td>先确认原厂实况链是否可用，再决定自建</td>
+</tr>
+<tr>
+<td>相框/水印槽</td>
+<td>XpanWatermarkIsolation / CameraWatermark</td>
+<td>ModeSwitch.switch；WatermarkStyles.load；pref_ai_master_watermark_photo_style_id；WatermarkCameraSection.U0</td>
+<td>搜水印偏好键、样式加载、相机设置页</td>
+</tr>
+<tr>
+<td>焦段</td>
+<td>Wide21Stop</td>
+<td>vl.f#e；e2.i/j；ZoomSeekBar#e6；DisableZoomCrop；com.oplus.available.sat.all.zoomvalues</td>
+<td>搜 DisableZoomCrop、zoomvalues</td>
+</tr>
+<tr>
+<td>取景净化</td>
+<td>XpanViewfinderClean</td>
+<td>XpanMaskViewDrawer；CoverDrawable</td>
+<td>搜这两个类名</td>
+</tr>
+</tbody></table>
+<p><strong>源码位置</strong>（我们仓库）：lafa-port/app/src/main/java/local/jiege/hook/xpan/，native 在 lafa-port/app/src/main/cpp/natural_mode.cpp，root 模块在 module/lafa_look/。</p>
+<hr>
+<h2>7. 十四个坑（都是我们真踩过的）</h2>
+<h3>坑 1：只开 support，入口还是没有/点不进去</h3>
+<ul>
+<li>现象：tag 答 true，模式面板没出现 XPAN；或出现但点了没反应。
+</li>
+<li>根因：模式清单来自 native mode_type_list，App 的 tag 只控制"要不要加这一行/建这个类"。
+</li>
+<li>修法：先补 native 注册（Step 2），再开 tag。
+</li>
+</ul>
+<h3>坑 2：配置不全 → 取景冻住</h3>
+<ul>
+<li>现象：能进 XPAN，预览正常但所有按钮无响应，force-stop 重开仍复现。
+</li>
+<li>根因：mode_operation_mode / usecase_info 缺，HAL 建不了采集流。
+</li>
+<li>修法：补齐四件套；用 hasNativeConfig 这类守卫，配置不完整就<strong>不要</strong>打开 App 门。
+</li>
+<li>恢复：补挂配置 → force-stop → 重开。
+</li>
+</ul>
+<h3>坑 3：0 字节 drawable → 一进 XPAN 就闪退</h3>
+<ul>
+<li>现象：IndexOutOfBounds / InflateException / "item tag requires a drawable"；严重时"相机打不开"（因为上次模式记成了 xpan，每次冷启动都在 XPanPresenter.onCreate 崩）。
+</li>
+<li>修法：Step 3 补资源；先把上次模式切回照片（改 pref_camera_mode_key）再修。
+</li>
+</ul>
+<h3>坑 4：模式库不重建 → 开关切了入口不出现</h3>
+<ul>
+<li>现象：关一次 XPAN 再打开，相机里没有 XPAN 了。
+</li>
+<li>根因：mode_data.db 只在不存在/初始化时重建；健康库不会补插被删的行。
+</li>
+<li>修法：切开关时删 mode_data.db*；模块脚本 xpan.sh 做这件事；App 侧再兜一层"缺行就删库"。
+</li>
+</ul>
+<h3>坑 5：xpan_case 用 YUV capture → HAL abort</h3>
+<ul>
+<li>现象：一按快门就 Raw2rawCrop / HAL abort，或会话建不起来。
+</li>
+<li>根因：用例和 HAL 的流组合不匹配。
+</li>
+<li>修法：改 RAW10 全尺寸四件套；不要照抄参考机的 tuning_data_raw / 3dol。
+</li>
+</ul>
+<h3>坑 6：3× 快门闪退，三处空指针</h3>
+<ul>
+<li>现象：0.6/1× 正常，3× 按快门 tombstone。
+</li>
+<li>根因：pFaceMask / pSkyMask、light_up_coeff、cropResizeTwoStep 的输入在 XPAN 路径上没分配。
+</li>
+<li>修法：Step 6；每处都要按 capMode 门控。
+</li>
+</ul>
+<h3>坑 7：XPAN 的物理滤镜列表靠大师标签</h3>
+<ul>
+<li>现象：大师关、XPAN 开，一进 XPAN 就 IndexOutOfBoundsException（rl.d.A() 返回空列表，get(0) 崩）。
+</li>
+<li>根因：sHasselbladXpanFilterGroup 由 IPU 滤镜 SDK 按模式填充；大师标签关着时 xpan 组为空。
+</li>
+<li>修法：XPAN 开时补 master 配置集，但把"大师身份"的显示闸门 la.l0.W() 答 false（界面仍是"专业"）。
+</li>
+<li>一加 15：master 是原厂自带，大概率不需要这个 workaround；先验证。
+</li>
+</ul>
+<h3>坑 8：9 处 HDR 指令补丁污染普通拍照</h3>
+<ul>
+<li>现象：XPAN 拍完切普通照片，0.9× 连拍 8/8 全暗（hdrStat 1 / lightUp 0 / cvtm -1）。
+</li>
+<li>根因：补丁改的是进程代码段，同一进程所有拍摄共用。
+</li>
+<li>修法：只在 XPAN 会话打补丁，离开立即还原（XpanHdrGate + LiveMode）；marker 只在 XPAN 期间存在。
+</li>
+</ul>
+<h3>坑 9：真 50MP 偏紫/更软</h3>
+<ul>
+<li>现象：fType 60 的图 R/B 各高约 25%、边缘能量比 63 低 48–57%。
+</li>
+<li>根因：60 走 RAW16/QBC 路径，色彩矩阵/白平衡与 63 不同；还可能和 HAL 会话标定有关。
+</li>
+<li>修法：会话类型 0x80AC→0x8001（我们的实测能把暗部色差从 +0.038/+0.041 收到 +0.003/+0.002）；仍然软，属路径差异。
+</li>
+<li>结论：默认 63，60 只做开关。
+</li>
+</ul>
+<h3>坑 10：切后台回来黑屏/闪绿</h3>
+<ul>
+<li><strong>黑屏</strong>：HdrTransformTexturePreview 在 pause 时 recycleTextures()，resume 同模式不重建 → getOutputTexture()==null → 走黑分支。修法：effectProcess 前检测并 newTextures()。
+</li>
+<li><strong>闪绿</strong>：ExtTexture 在非 GL 线程创建，glGenTextures 返回 0，上传丢帧，空 P010 被当零值 YUV。修法：在 GL 线程、上传前补纹理 ID；上传入口 s/R 都要挂。
+</li>
+</ul>
+<h3>坑 11：预览偏暖</h3>
+<ul>
+<li>现象：XPAN 预览比普通照片暖。
+</li>
+<li>根因：进 XPAN 建出的也是同一张 694d6982 暖表（table mode=xpan type=1 camera=2 hash=694d6982）。
+</li>
+<li>修法：把 xpan 纳入统一的表替换（我们覆盖 common/highPixel/xpan）。
+</li>
+</ul>
+<h3>坑 12：实况匹配误杀</h3>
+<ul>
+<li>现象：带白框拍草地/树叶，实况时好时坏。
+</li>
+<li>根因：带框图裁切与原图缩放存在亚像素相位差，高频边缘把 matchError 冲到 22，超过 8.0 门限。
+</li>
+<li>修法：降到 32×12 低频块均值，门限 25.0；同一张从 22.15 降到 0.06。
+</li>
+</ul>
+<h3>坑 13：marker 的属主/权限</h3>
+<ul>
+<li>现象：App 建了 marker，native 读不到；或相机进程读不到。
+</li>
+<li>根因：marker 在 /data/user/0/com.oplus.camera/files/jiege/，属主必须是相机 uid（u0_aXXX），权限/SELinux 上下文要对。
+</li>
+<li>修法：在相机进程里建；或 chown 到相机 uid；不要用 shell 随手 touch。
+</li>
+</ul>
+<h3>坑 14：读太早，拿到临时片</h3>
+<ul>
+<li>现象：拍完立刻拉文件，尺寸/颜色/EXIF 都不对。
+</li>
+<li>根因：XPAN 延迟落盘，先写临时 12MP，再替换成最终图；实况片段也是后挂的。
+</li>
+<li>修法：等 10–30 s，或看文件大小稳定（XPAN 约 780–880 KB；临时片约 250 KB）；判 fType/hdrStat 而不是只看尺寸。
+</li>
+</ul>
+<hr>
+<h2>8. 一加 15 的差异与预判</h2>
+<h3>8.1 结构差异</h3>
+<table><thead><tr>
+<th>项</th>
+<th>lafa（realme GT8 Pro）</th>
+<th>一加 15（PLK110）</th>
+<th>影响</th>
+</tr></thead><tbody>
+<tr>
+<td>专业/大师链路</td>
+<td>单摄 professional_case，我们后来补 SAT</td>
+<td>原生 SAT（rear_sat 多摄融合）</td>
+<td><strong>XPAN 是单摄</strong>，不要注册 rear_sat；但你的 base config 是 SAT 的，做加法时别破坏它</td>
+</tr>
+<tr>
+<td>决策树</td>
+<td>新树（46 节点，HQRAW + XPAN_PARALLEL）</td>
+<td>老树（52 节点，APS_CAPMODE_XPAN，无 HQRAW）</td>
+<td>采集链/画质/真 50MP 都不同</td>
+</tr>
+<tr>
+<td>相机版本</td>
+<td>7.006.120</td>
+<td>未知（17.0.1.201 的相机可能在 my_stock，未解）</td>
+<td>混淆类名/资源 ID 会变</td>
+</tr>
+<tr>
+<td>master 标签</td>
+<td>原厂关，需要补</td>
+<td>原厂有（version 2.0、parallel/sat）</td>
+<td>坑 7 可能不存在</td>
+</tr>
+<tr>
+<td>相册</td>
+<td>17.10.7，有 hassel_style_xpan_1</td>
+<td>未知</td>
+<td>有 = 相框零代码；无 = 自己搬</td>
+</tr>
+</tbody></table>
+<h3>8.2 哪些可能更简单</h3>
+<ul>
+<li><strong>入口/预览</strong>：同一套 XPAN 类、同一套 vendor tag、同一套 "mode":"xpan" 算法节；Step 1–4 基本可以照做。
+</li>
+<li><strong>物理滤镜列表</strong>：一加 15 原厂 master 标签在，坑 7 大概率不用处理。
+</li>
+<li><strong>相框</strong>：如果相册自带样式，Step 8 可以零代码先试。
+</li>
+</ul>
+<h3>8.3 哪些可能更麻烦</h3>
+<ul>
+<li><strong>采集链</strong>：老树没有 HQRAW，XPAN 可能只是"正常拍照 + 裁切"，没有多帧 QBC；如果你想要更好的画质，要自己接 xpan_parallel/HybridRAW，但老树没有对应决策分支——这是<strong>研究题</strong>，不是配置题。
+</li>
+<li><strong>真 50MP</strong>：17.0.1.201 这棵树上很可能没有；别把 lafa 的 60/63 补丁直接搬。
+</li>
+<li><strong>混淆名</strong>：所有 Java hook 都要重新定位；native 偏移全部作废。
+</li>
+<li><strong>HAL 版本</strong>：0x80AC 可能不被接受；先用 8001 对照。
+</li>
+<li><strong>系统版本</strong>：Android 16 / ColorOS 16 的 LSPosed 兼容性、相机进程隔离、SELinux 都可能更严。
+</li>
+</ul>
+<h3>8.4 建议的第一周</h3>
+<table><thead><tr>
+<th>天</th>
+<th>做什么</th>
+<th>产出</th>
+</tr></thead><tbody>
+<tr>
+<td>D1</td>
+<td>第 4.2 节的 12 项侦察；备份；解配置</td>
+<td>一份"有什么/缺什么"的表</td>
+</tr>
+<tr>
+<td>D2</td>
+<td>Step 1 + 2；只注册 rear_main；重建模式库</td>
+<td>能进 XPAN、预览正常</td>
+</tr>
+<tr>
+<td>D3</td>
+<td>Step 3 补 0 字节资源；处理闪退</td>
+<td>曝光轮/滤镜轮正常</td>
+</tr>
+<tr>
+<td>D4</td>
+<td>Step 5 出片；先 1×，再 0.6/2.7</td>
+<td>第一张 7872×2912</td>
+</tr>
+<tr>
+<td>D5</td>
+<td>连拍/切后台/冷启动回归；修黑屏/绿帧</td>
+<td>稳定出片</td>
+</tr>
+<tr>
+<td>D6–7</td>
+<td>Step 8 相框；Step 10 焦段/快门声</td>
+<td>可交付的 MVP+</td>
+</tr>
+</tbody></table>
+<hr>
+<h2>9. 验收清单（可直接打勾）</h2>
+<table><thead><tr>
+<th>#</th>
+<th>项</th>
+<th>通过标准</th>
+<th>怎么验</th>
+</tr></thead><tbody>
+<tr>
+<td>1</td>
+<td>入口</td>
+<td>模式面板出现 XPAN</td>
+<td>截图</td>
+</tr>
+<tr>
+<td>2</td>
+<td>进入</td>
+<td>不闪退、不冻屏、按钮有响应</td>
+<td>点按 + logcat</td>
+</tr>
+<tr>
+<td>3</td>
+<td>取景</td>
+<td>65:24，无拉伸/黑边</td>
+<td>截图对比</td>
+</tr>
+<tr>
+<td>4</td>
+<td>静态出片</td>
+<td>7872×2912（或 7872×3400 带水印带）</td>
+<td>identify/PIL 读尺寸</td>
+</tr>
+<tr>
+<td>5</td>
+<td>颜色/亮度</td>
+<td>与同场景普通 1× 同向，无明显偏紫/偏绿</td>
+<td>通道均值</td>
+</tr>
+<tr>
+<td>6</td>
+<td>焦段</td>
+<td>0.6/0.9/2/2.7/6 可点，成片焦距正确</td>
+<td>EXIF FocalLengthIn35mmFilm</td>
+</tr>
+<tr>
+<td>7</td>
+<td>水印带</td>
+<td>488 px 白带，机型/参数/色卡正确</td>
+<td>看底部</td>
+</tr>
+<tr>
+<td>8</td>
+<td>白框</td>
+<td>8172×4812（横）/3212×9772（竖）</td>
+<td>尺寸 + 目视</td>
+</tr>
+<tr>
+<td>9</td>
+<td>相机水印卡片</td>
+<td>HASSELBLAD 组出现 XPAN</td>
+<td>截图</td>
+</tr>
+<tr>
+<td>10</td>
+<td>实况</td>
+<td>长按播放 2.5 s 显影；带快门声</td>
+<td>相册播放</td>
+</tr>
+<tr>
+<td>11</td>
+<td>切后台</td>
+<td>多任务回来预览不黑</td>
+<td>复现 3 次</td>
+</tr>
+<tr>
+<td>12</td>
+<td>设置页</td>
+<td>进设置再返回不闪绿</td>
+<td>复现 3 次</td>
+</tr>
+<tr>
+<td>13</td>
+<td>回归</td>
+<td>普通/超清/大师/POP/GR/录像正常</td>
+<td>各拍一张</td>
+</tr>
+<tr>
+<td>14</td>
+<td>回滚</td>
+<td>卸载模块 + 重启 = 原厂</td>
+<td>冷启动对比</td>
+</tr>
+</tbody></table>
+<hr>
+<h2>10. 附录</h2>
+<h3>10.1 路径与文件</h3>
+<table><thead><tr>
+<th>路径</th>
+<th>内容</th>
+</tr></thead><tbody>
+<tr>
+<td>/odm/etc/camera/config/camera_unit_config</td>
+<td>native 模式/用例表（明文 JSON）</td>
+</tr>
+<tr>
+<td>/odm/etc/camera/config/oplus_camera_config</td>
+<td>vendor tag（加密）</td>
+</tr>
+<tr>
+<td>/odm/etc/camera/config/oplus_camera_algo_switch_config</td>
+<td>APS 算法表（加密）</td>
+</tr>
+<tr>
+<td>/odm/etc/camera/config/oplus_camera_preview_decision_config</td>
+<td>APS 决策树（加密）</td>
+</tr>
+<tr>
+<td>/odm/etc/camera/config/camera_unit_feature_config.protobuf</td>
+<td>特性表（protobuf）</td>
+</tr>
+<tr>
+<td>/odm/lib64/libAlgoInterface.so / libAlgoProcess.so</td>
+<td>APS/HAL 算法库</td>
+</tr>
+<tr>
+<td>/data/user/0/com.oplus.camera/databases/mode_data.db</td>
+<td>模式库</td>
+</tr>
+<tr>
+<td>/data/user/0/com.oplus.camera/files/jiege/</td>
+<td>我们的 marker</td>
+</tr>
+<tr>
+<td>/data/user/0/com.oplus.camera/files/photo_watermark/</td>
+<td>水印样式</td>
+</tr>
+<tr>
+<td>module/lafa_look/</td>
+<td>KSU 模块（bin/xpan.sh、payload/xpan/）</td>
+</tr>
+<tr>
+<td>lafa-port/app/src/main/java/local/jiege/hook/xpan/</td>
+<td>XPAN hooks</td>
+</tr>
+</tbody></table>
+<h3>10.2 常用命令</h3>
+<pre><code class="language-bash"># 相机重启（改配置/改 marker 后必做）
+adb shell am force-stop com.oplus.camera
+adb shell am start -n com.oplus.camera/.CameraActivity
+
+# 模式库
+adb shell su -c &#x27;ls -l /data/user/0/com.oplus.camera/databases/mode_data.db*&#x27;
+adb shell su -c &#x27;sqlite3 /data/user/0/com.oplus.camera/databases/mode_data.db &quot;select mode_name,position_mode_panel,rank from mode_info&quot;&#x27;
+
+# 挂载层
+adb shell su -c &#x27;mount | grep camera_unit_config&#x27;
+
+# 相机流/会话
+adb shell dumpsys media.camera | head -100
+
+# 崩溃
+adb shell ls -lt /data/tombstones | head
+adb shell cat /data/tombstones/tombstone_XX
+
+# 日志
+adb logcat -b all -d | grep -iE &#x27;Xpan|xpan|APS|HAL&#x27; | tail -200</code></pre>
+<h3>10.3 我们仓库里的证据</h3>
+<ul>
+<li>artifacts/xpan/xpan-gap-analysis.md：5 个配置缺口、双栏证据。
+</li>
+<li>artifacts/xpan/frame/factory/：hassel_style_xpan_1.json + 两张字标。
+</li>
+<li>artifacts/xpan/watermark/xpan-watermark-evidence.md：水印带机制。
+</li>
+<li>docs/xpan-60-63-decision-tree.md：60/63 判定树、阈值、补丁。
+</li>
+<li>docs/xpan-hdr-patch-scope-handoff.md：9 处指令补丁的作用域问题。
+</li>
+<li>docs/xpan-raw16-handoff-prompt.md：60 路径偏紫/更软的取证与失败路线。
+</li>
+<li>docs/xpan-purple-handoff-prompt.md：偏紫排查方法。
+</li>
+<li>docs/xpan-frame-task.md / docs/xpan-camera-watermark-task.md：相框与相机卡片。
+</li>
+<li>docs/HANDOFF-archive.md 的 XPAN-1～XPAN-12、第 103/106/114/116/119/120/121/124/128/211/268/269/272/273/317/318 轮：完整时间线。
+</li>
+</ul>
+<h3>10.4 术语</h3>
+<ul>
+<li><strong>APS</strong>：OPPO 的算法处理服务（libAlgoProcess.so），负责多帧/降噪/色彩/水印。
+</li>
+<li><strong>fType / featureType</strong>：APS 决策输出的采集类型。60 = HYBRIDRAW_QUADBAYER（真 50MP QBC），63 = HYBRIDRAW_HDR_SR_BINNING（分箱+放大）。
+</li>
+<li><strong>bkMode / bracketMode</strong>：曝光包围模式。35 = HR_PSL_QBC，28 = TR_PSL_STATIC。
+</li>
+<li><strong>QBC</strong>：Quad Bayer Coding，四像素合一/重排。
+</li>
+<li><strong>HQRAW</strong>：高像素 RAW 节点（ALGO_HYBRIDRAW_MASTER_HQRAW）。
+</li>
+<li><strong>LMT</strong>：Look Mapping Table，影调/色彩查找表。
+</li>
+<li><strong>SAT</strong>：多摄融合（rear_sat），大师/专业在部分机型上走这条。
+</li>
+<li><strong>OLiveCreator</strong>：相机的实况照片封装器。
+</li>
+<li><strong>lpex</strong>：实况照片的 LivePhotoExtension box，记录视频/照片区域。
+</li>
+</ul>
+<h3>10.5 构建与部署（快速迭代）</h3>
+<p><strong>LSPosed 模块 APK</strong>（我们仓库 lafa-port/）：</p>
+<pre><code class="language-bash">cd lafa-port
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+# LSPosed 里启用模块，作用域勾：相机（com.oplus.camera）；做相册/水印再加相册
+adb shell am force-stop com.oplus.camera</code></pre>
+<ul>
+<li>JDK 17、Android SDK、NDK 按项目 README 配；native hook 在 app/src/main/cpp/，用 CMake 编。
+</li>
+<li>改完 APK 必须 force-stop 相机再开，否则新补丁不生效。
+</li>
+<li>调试日志：LSPosed 日志 + logcat；native 侧如果 __android_log_print 进不了 logcat，就写文件探针（我们的做法：/data/user/0/com.oplus.camera/files/jiege/native_probe.log）。
+</li>
+</ul>
+<p><strong>KSU 模块</strong>（我们仓库 module/lafa_look/）：</p>
+<pre><code class="language-text">lafa_look/
+  module.prop
+  post-fs-data.sh     # 开机最早：权限自愈、wide21、palette libs
+  service.sh          # boot_completed 后：挂载、守护、模式库
+  bin/                # xpan.sh / master_sat.sh / pop.sh ...
+  payload/xpan/       # camera_unit_config（XPAN 版）
+  config/             # 开关与状态文件</code></pre>
+<ul>
+<li>打包：cd module &amp;&amp; zip -r lafa_look.zip lafa_look/（注意不要把 payload 大文件漏掉；.gitignore 可能忽略）。
+</li>
+<li>安装：KSU/Magisk 刷 zip → 重启（post-fs-data 先跑）。
+</li>
+<li>快速实验可以不走模块：su -c mount --bind 手动挂，重启即消失。
+</li>
+<li>每次改配置后核对：md5sum /odm/.../camera_unit_config 与 payload 一致；mount | grep camera_unit_config 只有一层（toybox 的 bind-on-bind 会叠层，把 payload 盖掉）。
+</li>
+</ul>
+<h3>10.6 判读成片（别只看尺寸）</h3>
+<p>XPAN 的 63 和 60 都写 7872×2912，<strong>尺寸不能当判据</strong>。要读 MakerNote：</p>
+<table><thead><tr>
+<th>字段</th>
+<th>真 50MP（60）</th>
+<th>分箱+放大（63）</th>
+</tr></thead><tbody>
+<tr>
+<td>fType / featureType</td>
+<td>60</td>
+<td>63</td>
+</tr>
+<tr>
+<td>bkMode / bracketMode</td>
+<td>35</td>
+<td>28</td>
+</tr>
+<tr>
+<td>节点</td>
+<td>ALGO_HYBRIDRAW_MASTER_HQRAW</td>
+<td>ALGO_HYBRIDRAW_NIGHT</td>
+</tr>
+<tr>
+<td>帧数（亮场）</td>
+<td>4</td>
+<td>8</td>
+</tr>
+<tr>
+<td>单帧尺寸</td>
+<td>8192×6144</td>
+<td>4096×3072</td>
+</tr>
+<tr>
+<td>算法链</td>
+<td>无 45</td>
+<td>有 45（aps_algo_upscale）</td>
+</tr>
+</tbody></table>
+<p>我们的度量脚本（仓库 tools/dark09_measure.py）会一次打出 mean / fType / bkMode / hdrStat / lightUp / cvtm / EXIF：</p>
+<pre><code class="language-bash">python3 tools/dark09_measure.py --dir /tmp/xpan-shots</code></pre>
+<p>颜色判读（PIL + pillow_heif）：</p>
+<pre><code class="language-python">from PIL import Image
+import pillow_heif, numpy as np
+pillow_heif.register_heif_opener()
+im = Image.open(path).convert(&#x27;RGB&#x27;)
+a = np.asarray(im).astype(np.float32)
+print(im.size, a.mean(), a[...,0].mean(), a[...,1].mean(), a[...,2].mean())</code></pre>
+<ul>
+<li>正常暖调参考：R≈108 / G≈103 / B≈91（同场景普通 1×）。
+</li>
+<li>偏紫：G 明显低于 R 和 B（如 R=136 / G=105 / B=125）。
+</li>
+<li>暗片：mean 很低，hdrStat 1 / lightUp 0 / cvtm -1。
+</li>
+</ul>
+<p><strong>读文件时机</strong>：拍完等 10–30 s，或看大小稳定（XPAN 最终图约 780–880 KB，临时片约 250 KB）。读太早会拿到临时 12MP，颜色/尺寸/EXIF 都不对。</p>
+<h3>10.7 版本与免责声明</h3>
+<ul>
+<li>本文基于 2026-12-05 的代码与证据；相机/相册/系统升级后，类名、偏移、资源 ID、决策树都可能变。
+</li>
+<li>所有素材（相框 JSON/PNG、快门音）来自我们自己设备/ROM，仅用于个人移植研究；不要随包分发受版权保护的资源。
+</li>
+<li>改系统前先备份、先想好回滚；变砖/丢数据自己负责。
+</li>
+</ul>
+<hr>
+<h2>附：一页纸检查表（打印版）</h2>
+<pre><code>[ ] 已确认 ROM 里有 XPAN 类（com.oplus.camera.feature.xpan / XPanViewManager）
+[ ] 已确认 10 条 XPAN 相关 vendor tag（含 feature.xpan.mode.support），support=0
+[ ] 已确认 APS algo_switch 有 &quot;mode&quot;:&quot;xpan&quot;
+[ ] 已 pull 并备份 camera_unit_config（md5 记录）
+[ ] 已备份 mode_data.db / photo_watermark / files/jiege
+[ ] 已准备一键还原（卸载模块 / umount / 删库 / 重启）
+[ ] App 门：support=true、version=3、isUseXpanMultiFrame=true
+[ ] 模式库：缺 xpan 行就删库重建
+[ ] native：rear_main（+rear_wide）注册 xpan_mode；80AC；xpan_case 四件套
+[ ] 资源：0 字节 drawable 已补
+[ ] 进入 XPAN：不崩、不冻、取景正确
+[ ] 出片：7872×2912；等 10–30 s 再判
+[ ] 回归：普通/超清/大师/POP/GR/录像
+[ ] 收尾：marker 清、临时文件清、相机停、租约还</code></pre>
+</body>
+</html>

@@ -1,0 +1,6 @@
+id=lafa_look
+name=OmniCam Hydrogen
+version=Hydrogen 1.2.1
+versionCode=1201
+author=zeku
+description=realme GT8 Pro（RMX5200）相机移植：色彩 look / POP 复古 / 大师 / 高像素。全部改动都是内存挂载，不写任何分区；卸载后自动清理残留，重启即回原厂。模块页的「执行」按钮=一键还原。

@@ -1,0 +1,6 @@
+id=lafa_guard
+name=OmniCam SELinux Guard
+version=1.0.0
+versionCode=1
+author=OmniCam
+description=开机自检关键目录标签、变更前备份、一键还原。只修白名单目录，永不整树改 /data，不碰模块 payload。

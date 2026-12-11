@@ -1,0 +1,30 @@
+# ---------------- 编译产物 ----------------
+lafa-port/build/
+lafa-port/app/build/
+lafa-port/app/.cxx/
+lafa-port/.cxx/
+lafa-port/.gradle/
+lafa-port/.idea/
+lafa-port/local.properties
+*.apk
+*.aab
+*.iml
+*.class
+*.o
+*.so
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# ---------------- 原厂素材（本仓库不含，自己补进来也别提交） ----------------
+# 这些是从 realme / OPPO 原厂相机 APK 或 ROM 里提取的资源。
+# 补到本地能编译、能装机，但不进仓库。
+module/lafa_look/payload/
+module/lafa_look/looks/
+lafa-port/inputs/master_luts/
+lafa-port/inputs/stock_audio/
+lafa-port/app/src/main/assets/xpan_res/
+lafa-port/app/src/main/assets/gr_sounds/
+looks/
