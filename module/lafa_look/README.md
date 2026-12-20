@@ -2,9 +2,6 @@
 
 realme GT8 Pro（RMX5200 / lafa）相机扩展模块。
 
-- 大师色彩在 OmniCam Hydrogen App 的「大师色彩」页切换，由相机按取景时的色温等数据生成色表。GT8 Pro 的 JPG 成片接入尚在验证。
-- 打包脚本从同一工作区的 `OmniCam-Muse/module/payload/master_color/` 收入 Muse 原始色彩资源。
-- 还原大师色彩时选择「OPPO → 本机默认」。KernelSU 模块停用后，其挂载在重启时撤销。
 - 体检：`su -c 'sh /data/adb/modules/lafa_look/bin/status.sh'`（App 主页「注入状态」也是读它）。
   每个功能一行，`ok` / `warn` / `bad`：先看挂载点有没有真的在 `mountinfo` 里（挂没挂），再跟
   `payload/` 比 md5（挂得对不对）。判断走 `/proc/1/root`，因为 App 里的 `su` 是私有挂载命名空间，
@@ -48,4 +45,4 @@ POP 需要四个挂载同时在位（`/odm/etc/camera/` 下的 `config/camera_un
     这样校准原文件不会改到取景器。
   详见 `docs/HANDOFF.md` 第二十三轮。`/data/adb/pop/meishe_lut` 只作旧安装的兜底。
 
-关闭：删 `config/pop`，再跑一次仓库里的 `tools/pop_rollback.sh`（它会撤挂载并删掉模式行）。
+关闭：跑 `bin/toggle-pop.sh off`（删 `config/pop`、停相机、撤四层、备份后重建模式库）。仓库里的 `tools/pop_rollback.sh` 是停用桩，不要用。

@@ -37,7 +37,7 @@ KEEP=2
 # 只留相机链路自己的标签。第一版用过 'oplus\.camera' 这种"包名/路径"式关键词，
 # 结果把启动器、任务管理器的 Intent 日志也抓进来（ActivityTaskManager: pre-Filtered:[... com.oplus.camera ...]），
 # 真机实测 67 KB 里一半是噪音。改成按 tag 前缀匹配。
-PATTERN='APS_ALOG|BasicTone|CombineLut|MeisheFilter|MeisheRender|IPU_BaseProcessUnit|IPU_Filter|PREVIEW_FB_JNI|faceBeauty|FaceBeauty|ApsProcessor|CaptureRequest|capture_defer|libAlgoInterface|LafaLook|PopPort|PopGlow|PopTrace|PopPreviewSplit|NaturalMode|MasterFilter|MasterGrain|MasterNeon|HighPixel|TiltShift|RicohGr|retroCamera|OplusCameraManagerGlobal|CameraService|Camera3Device|camera_device|CameraProvider'
+PATTERN='APS_ALOG|BasicTone|CombineLut|MeisheFilter|MeisheRender|IPU_BaseProcessUnit|IPU_Filter|PREVIEW_FB_JNI|faceBeauty|FaceBeauty|ApsProcessor|CaptureRequest|capture_defer|libAlgoInterface|LafaLook|PopPort|PopGlow|PopTrace|PopPreviewSplit|NaturalMode|MasterGrain|HighPixel|TiltShift|RicohGr|retroCamera|OplusCameraManagerGlobal|CameraService|Camera3Device|camera_device|CameraProvider'
 
 say() { echo "logs: $*" >&2; }
 

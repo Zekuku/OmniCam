@@ -3,7 +3,7 @@
 The soft light scatters scene light, but Meishe hands it the master LMT output (an HLG signal).
 Along the grey axis that output is
     h = LMT_grey(builtin_gamma(lin))                  lin = sensor linear, 18 % grey = the code 0.3613
-(tools/mastercolor/master_lmt.py documents the chain). LMT_grey is the mean grey curve of the
+LMT_grey is the mean grey curve of the
 six stock master tables LMTLut0-5 (they differ by a few code values). Applied per channel, the
 inverse gives scene light s (18 % grey = 0.18, sensor clip = S_MAX) from h, and the forward table
 encodes the scattered light back.
@@ -24,7 +24,7 @@ N = 1024
 
 
 def main():
-    gamma = np.load(ROOT / "tools/mastercolor/data/x9u_proproc_builtin_gamma.npy").astype(np.float64) / 1023.0
+    gamma = np.load(ROOT / "tools/softlight/data/x9u_proproc_builtin_gamma.npy").astype(np.float64) / 1023.0
     code = np.minimum(gamma, 3178 / 4095)
     lin = np.arange(65536) / 65535.0
     grey_lin = np.interp(0.3613, code, lin)

@@ -41,6 +41,8 @@ public final class Main25Mp {
     private static long sizeLoggedAt;
     private static String lastSize;
     private static boolean photoMode;
+    private static boolean retroMode;
+    private static long retroCheckedAt;
 
     private static java.lang.reflect.Field fieldOrNull(Class<?> type, String name) {
         try {
@@ -55,6 +57,33 @@ public final class Main25Mp {
     static boolean enabled() {
         return Settings.get(ModuleSettings.UNLOCK_25MP) && HighResolution.on() && MARKER.exists()
             && inPhotoMode();
+    }
+
+    /**
+     * POP: the same 50MP -> 25MP delivery, switched by「POP 高像素」. The thresholds for when the
+     * remosaic capture is allowed stay with「放宽 25MP 成片限制」(Unlock25mp), exactly like photo
+     * mode — this class only turns the capture the vendor already took into a 25MP file.
+     */
+    static boolean popEnabled() {
+        return Settings.get(ModuleSettings.POP_HIGH_PIXEL) && inRetroMode();
+    }
+
+    private static boolean inRetroMode() {
+        long now = System.currentTimeMillis();
+        if (now - retroCheckedAt < CHECK_MS) return retroMode;
+        retroCheckedAt = now;
+        retroMode = false;
+        try (FileInputStream in = new FileInputStream(LIVE_MODE)) {
+            byte[] buf = new byte[16];
+            int n = in.read(buf);
+            if (n > 0) {
+                retroMode = new String(buf, 0, n, StandardCharsets.UTF_8).trim()
+                    .startsWith("retroCamera");
+            }
+        } catch (Throwable ignored) {
+            // No signal yet: stay conservative.
+        }
+        return retroMode;
     }
 
     private static boolean inPhotoMode() {
@@ -77,7 +106,7 @@ public final class Main25Mp {
     /** Called from the capture hook with the request tag; enables the SDK's halving step. */
     static void markDownscale(Object tag, java.lang.reflect.Field downscale,
         java.lang.reflect.Field featureType, java.lang.reflect.Field pipeline) {
-        if (!enabled() || tag == null || downscale == null) return;
+        if ((!enabled() && !popEnabled()) || tag == null || downscale == null) return;
         try {
             if (featureType != null && featureType.getInt(tag) != 60) return;
             if (pipeline != null && pipeline.getInt(tag) != 1) return;
@@ -110,7 +139,7 @@ public final class Main25Mp {
             Class<?> util = XposedHelpers.findClass("com.oplus.ocs.camera.common.util.Util", classLoader);
             XposedBridge.hookAllMethods(util, "getHighPixelPictureSize", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
-                    if (!enabled()) return;
+                    if (!enabled() && !popEnabled()) return;
                     String cameraType = param.args.length > 0 && param.args[0] instanceof String
                         ? (String) param.args[0] : "?";
                     int pipeline = param.args.length > 1 && param.args[1] instanceof Integer

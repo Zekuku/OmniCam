@@ -1,9 +1,12 @@
 """Replay a symbol spec against the lafa (RMX5200) camera/gallery indexes.
 
   python3 tools/replay_lafa.py               replay the spec the app ships (lafa-port assets)
-  python3 tools/replay_lafa.py --muse        replay the pristine Muse spec (the pre-port baseline)
+  python3 tools/replay_lafa.py --muse        replay the pristine Muse spec against the 7.006.120 index
   python3 tools/replay_lafa.py --spec PATH   replay any spec file
   python3 tools/replay_lafa.py --quiet       only the summary lines
+
+The camera index defaults to lafa_cam_424 (camera 7.006.424, the build the phone runs). Set
+OMNICAM_CAM_TAG=lafa_cam to replay the historical 7.006.120 index; --muse always uses the old one.
 
 The result is written to symbols_work/replay_lafa.json together with the spec it came from, so the
 snapshot always says what was replayed.
@@ -36,7 +39,9 @@ def main():
     spec = json.load(open(path, encoding="utf-8"))
     print(f"spec: {os.path.relpath(path, ROOT)}")
     out = {"spec": os.path.relpath(path, ROOT)}
-    for app, tag in (("camera", "lafa_cam"), ("gallery", "lafa_gal")):
+    muse = "--muse" in argv
+    cam_tag = "lafa_cam" if muse else os.environ.get("OMNICAM_CAM_TAG", "lafa_cam_424")
+    for app, tag in (("camera", cam_tag), ("gallery", "lafa_gal")):
         res = spec_eval.Replay(tag, spec[app]).run()
         ok, multi, miss = [], [], []
         for sid, h in res.items():

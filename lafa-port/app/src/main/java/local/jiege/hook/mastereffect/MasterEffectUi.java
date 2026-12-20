@@ -172,7 +172,7 @@ public final class MasterEffectUi {
 
     private static boolean isMasterMode() {
         Object key = XposedHelpers.callStaticMethod(
-                XposedHelpers.findClass("cb.a", loader), "b", MODE_KEY);
+                XposedHelpers.findClass("gb.a", loader), "b", MODE_KEY);
         Object manager = XposedHelpers.callStaticMethod(
                 XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader), "getInstance");
         Object value = XposedHelpers.callMethod(manager, "b", key, "common");

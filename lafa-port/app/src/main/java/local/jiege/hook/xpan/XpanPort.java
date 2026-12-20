@@ -246,7 +246,7 @@ public final class XpanPort {
      * uploaded into it (round 211).
      *
      * <p>After the settings page returns, the camera rebuilds the capture session and the preview
-     * surface nail ({@code bo.h1}, "SurfaceTextureScreenNail") gets a fresh {@code ExtTexture}
+     * surface nail ({@code co.r1}, {@code co.h} extends it) gets a fresh {@code ExtTexture}
      * list. Those textures are constructed on the camera thread where {@code glGenTextures}
      * answers {@code 0}. The GL frame then calls {@code PreviewShow.process(buffer, target, id,
      * timestamp)} with that {@code 0} — the upload goes nowhere — and only afterwards binds the
@@ -255,23 +255,27 @@ public final class XpanPort {
      * green picture for a few frames. Repairing here keeps the first frame: the upload lands in
      * the new texture and the draw has real content.
      *
-     * <p>The XPAN 65:24 viewfinder uploads in {@code bo.h1.s} ("drawNormalPreview"); other
-     * previews use {@code bo.h1.R} ("prepareNextTexture"). Both are hooked, and the repair runs
+     * <p>The XPAN 65:24 viewfinder uploads in {@code co.r1.s} ("drawNormalPreview"); other
+     * previews use {@code co.r1.R} ("prepareNextTexture"). Both are hooked, and the repair runs
      * on the GL thread inside the same frame that uploads.
      *
-     * <p>Field names follow this camera build: {@code c} texture name, {@code d} state
-     * ({@code 1} = initialized, see {@code gl.b.i()}), {@code g} the canvas. The canvas' {@code M}
+     * <p>7.006.424: the nail moved from {@code bo.h1} to {@code co.r1} (the concrete view is
+     * {@code co.h}); the texture list moved from field {@code h} to {@code i}; ExtTexture moved
+     * from {@code gl.b} to {@code gl.c} (same fields); and the canvas bind changed from
+     * {@code M(gl.b)} to {@code O(gl.c)}. {@code M} now takes a {@code gl.u0} instead.
+     * Field names follow this camera build: {@code c} texture name, {@code d} state
+     * ({@code 1} = initialized, see {@code gl.c.i()}), {@code g} the canvas. The canvas' {@code O}
      * binds the texture and sets its filter/wrap parameters; marking it initialized keeps the
      * later {@code k()} from touching it again.
      */
     private static void installExtTexturePreRepair(ClassLoader classLoader) {
-        Class<?> nail = XposedHelpers.findClassIfExists("bo.h1", classLoader);
+        Class<?> nail = XposedHelpers.findClassIfExists("co.r1", classLoader);
         if (nail == null) {
             Log.i(TAG, "pre-repair: preview screen nail not found, keeping bind-time repair");
             return;
         }
         Class<?> canvas = XposedHelpers.findClass("com.oplus.camera.common.gl.j", classLoader);
-        Class<?> texture = XposedHelpers.findClass("com.oplus.camera.common.gl.b", classLoader);
+        Class<?> texture = XposedHelpers.findClass("com.oplus.camera.common.gl.c", classLoader);
         XC_MethodHook repair = new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 repairTextures(param.thisObject, param.args[0], texture);
@@ -296,7 +300,7 @@ public final class XpanPort {
     private static void repairTextures(Object nail, Object glCanvas, Class<?> texture) {
         Object list;
         try {
-            list = XposedHelpers.getObjectField(nail, "h");
+            list = XposedHelpers.getObjectField(nail, "i");
         } catch (Throwable error) {
             return;
         }
@@ -309,7 +313,7 @@ public final class XpanPort {
                 android.opengl.GLES20.glGenTextures(1, ids, 0);
                 if (ids[0] == 0) continue;
                 XposedHelpers.setIntField(tex, "c", ids[0]);
-                XposedHelpers.callMethod(glCanvas, "M", tex);
+                XposedHelpers.callMethod(glCanvas, "O", tex);
                 XposedHelpers.setObjectField(tex, "g", glCanvas);
                 XposedHelpers.setIntField(tex, "d", 1);
                 Log.i(TAG, "pre-repaired ExtTexture mId=0 -> " + ids[0]);
@@ -328,12 +332,14 @@ public final class XpanPort {
      * {@code 0x4000} is active and {@code getOutputTexture() == null}.
      */
     private static void installHdrTransformResumeFix(ClassLoader classLoader) {
-        Class<?> zfu = XposedHelpers.findClassIfExists("zf.u", classLoader);
+        // 7.006.424: zf.u -> cg.p (method effectProcess keeps its name; flags field I -> J,
+        // texture-preview map x -> y). Without this the whole resume fix silently stays out.
+        Class<?> zfu = XposedHelpers.findClassIfExists("cg.p", classLoader);
         if (zfu == null) return;
         de.robv.android.xposed.XposedBridge.hookAllMethods(zfu, "effectProcess", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if ((XposedHelpers.getIntField(param.thisObject, "I") & 0x4000) == 0) return;
-                Object mapObj = XposedHelpers.getObjectField(param.thisObject, "x");
+                if ((XposedHelpers.getIntField(param.thisObject, "J") & 0x4000) == 0) return;
+                Object mapObj = XposedHelpers.getObjectField(param.thisObject, "y");
                 if (!(mapObj instanceof java.util.Map<?, ?>)) return;
                 Object wgg = ((java.util.Map<?, ?>) mapObj).get(16384);
                 if (wgg == null || XposedHelpers.callMethod(wgg, "getOutputTexture") != null) return;

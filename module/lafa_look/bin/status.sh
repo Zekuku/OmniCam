@@ -274,6 +274,7 @@ if mounted "$FEATURE"; then
   NAME=$(which_payload "$(sum "$(p "$FEATURE")")" \
     "$MODDIR/payload/master_sat/camera_unit_feature_config.protobuf" \
     "$MODDIR/payload/hp/camera_unit_feature_config.protobuf" \
+    "$MODDIR/payload/master_x10/stock/camera_unit_feature_config.protobuf" \
     "$MODDIR/payload/pop_seed/camera_unit_feature_config.protobuf")
   if [ -n "$NAME" ]; then F_TEXT="feature=$NAME"; F_STATE=1; else F_TEXT="feature 内容不是模块的任何一份"; F_STATE=-1; fi
 elif [ "$RESTORED" = 1 ]; then
@@ -287,6 +288,8 @@ if mounted "$UNIT"; then
   NAME=$(which_payload "$(sum "$(p "$UNIT")")" \
     "$MODDIR/payload/xpan/camera_unit_config" \
     "$MODDIR/payload/master_sat/camera_unit_config" \
+    "$MODDIR/payload/master_x10/xpan/camera_unit_config" \
+    "$MODDIR/payload/master_x10/stock/camera_unit_config" \
     "$MODDIR/payload/pop_seed/camera_unit_config")
   if [ -n "$NAME" ]; then U_TEXT="unit=$NAME"; U_STATE=1; else U_TEXT="unit 内容不是模块的任何一份"; U_STATE=-1; fi
 elif [ "$RESTORED" = 1 ]; then

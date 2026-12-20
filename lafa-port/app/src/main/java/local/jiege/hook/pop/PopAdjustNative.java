@@ -4,25 +4,42 @@ import android.os.SystemClock;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import local.jiege.hook.common.Log;
+import local.jiege.hook.common.Symbols;
 
 /**
  * Feeds the POP adjust values to the native pass that draws them on the viewfinder (round 66).
  *
- * <p>Rounds 60-65 established that the vendor chain cannot do this on lafa: the app-side combined
- * table only carries luminance, the engine's BasicTone keeps its colour axes at zero, and Muse's
- * native NOPs crash this build. So {@code cpp/pop_adjust.cpp} draws 光感 / 色温 / 色调 / 自然饱和度
- * itself on the Meishe preview texture - the same frame the viewfinder shows and the live-photo
- * encoder samples.
+ * <p>On lafa's stock SC tables the app-side combined table only carried luminance, so
+ * {@code cpp/pop_adjust.cpp} used to draw 光感 / 色温 / 色调 / 自然饱和度 itself on the Meishe
+ * preview texture. That GL pass remains only as the fallback when the module has not staged the
+ * Reno SC32 tables. With those tables staged, the vendor CombineLut preview LUT consumes the same
+ * four values and the GL pass is turned off, otherwise light/saturation apply twice (1347 A/B).
  *
- * <p>This class only moves numbers: after {@code BaseMode.y6/N4/Y3/i4} (the four setters the panel
- * calls) and on mode entry it reads {@code Lut3dDataManager}'s four fields and pushes them plus an
- * "is POP" flag to native. Nothing is written to the camera's own state, so the vendor behaviour is
- * unchanged when the native pass is switched off.
+ * <p>Round 69 read the values back through {@code com.coui.appcompat.searchview.e.d(key, suffix,
+ * Class, default)} and hooked the menu class {@code nf.o2}. 7.006.424 dropped both: that coui class
+ * is now a hint-animation runnable and there is no 4-argument DataManager read left. M2.2 therefore
+ * takes the numbers from the panel itself - the refresh method writes every entry's current value
+ * into the entry before it returns, and a drag calls the listener with the number - and locates the
+ * three of them by structural fingerprint only (see {@link PopAdjustSymbols}).
+ *
+ * <p>Values go two places: {@code nativeSetValues} (unchanged JNI) and {@code PopAdjustLive}, which
+ * hands the same set to the capture stage (M2.1). Nothing is written to the camera's own state, so
+ * the vendor behaviour is unchanged when the native pass is switched off.
+ *
+ * <p>Missing or ambiguous symbols mean "not installed" rather than "installed with a guess"; the
+ * reason is one stable line in the log.
  *
  * <p>Marker {@code files/jiege/pop_adjust_gl_off} disables the drawing (A/B and rollback).
  * Log tag {@code PopAdjustNative}.
@@ -31,27 +48,72 @@ public final class PopAdjustNative {
     private static final String TAG = "PopAdjustNative";
     private static final File OFF =
         new File("/data/user/0/com.oplus.camera/files/jiege/pop_adjust_gl_off");
+    private static final File RENO_SC_TABLE =
+        new File("/data/user/0/com.oplus.camera/files/jiege/pop_sc32_reno/SC32Lut0");
     private static final long CHECK_MS = 500;
+    /** A drag outranks the entry list for this long (see pollValues). */
+    private static final long CALLBACK_HOLD_MS = 1000;
+
+    /** The four sliders, in nativeSetValues order; the same names go into the log. */
+    private static final String[] NAMES =
+        {"saturation", "light_sense", "color_tone", "color_temperature"};
+    /** Every effect DataKey name carries this; the tail names the slider. */
+    private static final String EFFECT = "retro_mode_effect_";
 
     private static ClassLoader appLoader;
     private static Class<?> lutClass;
     private static long checkedAt;
     private static boolean switchedOff;
-    private static String last;
     private static volatile boolean active;
     private static volatile int gSat, gLight, gTone, gTemp;
 
-    /** Round 69: the panel's own value source (per-filter DataKeys) and its refresh trigger. */
-    private static Class<?> helperClass;
-    private static Object keySat, keyLight, keyTone, keyTemp;
-    private static String keySuffix = "retro_0";
+    /** M2.2: the panel's own value source (symbols by fingerprint, never by obfuscated name). */
+    private static Symbols symbols;
+    private static Method menuMethod;
+    private static Method panelMethod;
+    private static Field itemsField;
+    private static Object panel;
+    private static Class<?> itemClass;
+    private static Field itemKey;
+    private static Field itemValue;
+    private static Class<?> keyClass;
+    private static Field[] keyNames;
+    private static Class<?> keyType;
+    private static final int[] SLOT = new int[4];
+    private static final boolean[] SEEN = new boolean[4];
+    private static final Map<String, String> DIAGS = new HashMap<>();
+    private static boolean panelSeen;
+    private static boolean panelBroken;
+    private static boolean pollStarted;
+    private static boolean bridgeInstalled;
+    private static boolean pushed;
+    private static boolean lastZero;
+    private static String incomplete;
+    private static String lastPush;
     private static long lastSyncAt;
+    private static volatile long lastCallbackAt;
 
     private PopAdjustNative() {}
 
     public static void installCamera(ClassLoader classLoader) {
         appLoader = classLoader;
         Log.guard(TAG, "values bridge", () -> {
+            // Fail-closed gate, before the first hook or class lookup: a symbol that did not
+            // resolve on this app build leaves the whole values bridge out instead of a partial one.
+            Symbols resolved;
+            try {
+                resolved = Symbols.get();
+            } catch (Throwable error) {
+                Log.i(TAG, "M2.2 disabled: symbols-not-installed");
+                return;
+            }
+            List<String> missing = PopAdjustSymbols.missing(present(resolved));
+            if (!missing.isEmpty()) {
+                Log.i(TAG, "M2.2 disabled: " + PopAdjustSymbols.reason(missing));
+                return;
+            }
+            symbols = resolved;
+            bridgeInstalled = true;
             lutClass = XposedHelpers.findClass(
                 "com.oplus.camera.common.utils.Lut3dDataManager", classLoader);
             Class<?> mode = XposedHelpers.findClass("com.oplus.camera.module.BaseMode", classLoader);
@@ -77,48 +139,55 @@ public final class PopAdjustNative {
                     push("f");
                 }
             });
-            // A filter switch or a mode entry rebuilds the renderer; re-push so the pass keeps the
-            // values the panel restored.
-            Class<?> renderer = XposedHelpers.findClass("co.l", classLoader);
-            XposedBridge.hookAllMethods(renderer, "A0", new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    push("mode");
-                }
-            });
+            // A filter switch or a mode entry rebuilds the renderer, so the pass used to re-push
+            // from the renderer's own entry point. M2.4 removed that hook: on 7.006.424 the class
+            // the literal named is a synthetic lambda (Object/long/int fields and get() only), so
+            // the hook installed onto nothing while the log still printed "installed" - a false
+            // landing. The real renderer is com.oplus.camera.common.gl.q and its mode-entry entry
+            // point is still unresolved (PopGlAnchors), so the per-frame value poll (200 ms floor)
+            // and the four BaseMode setters carry the values until M4.2 settles it.
             installValueSync(classLoader);
         });
-        Log.i(TAG, "installed");
+        Log.i(TAG, bridgeInstalled ? "installed" : "installed, values bridge skipped");
+    }
+
+    /** The ids that resolved on this build; the gate above turns them into a go/no-go. */
+    private static Set<String> present(Symbols resolved) {
+        Set<String> present = new java.util.HashSet<>();
+        for (String id : PopAdjustSymbols.IDS) {
+            if (resolved.has(id)) present.add(id);
+        }
+        return present;
     }
 
     /**
-     * The panel's 重置 button writes the per-filter DataKeys back to 0 and refreshes the menu, but it
-     * never calls the four setters (measured 11-09: 色温 100 -> 重置 -> UI 0 while the picture stayed
-     * warm and no PopAdjustNative line was logged at all). The menu's own refresh ({@code nf.o2.K})
-     * and a 500 ms poll of the same DataKeys the menu reads keep the native pass in step with the UI,
-     * whichever path changed the value.
-     *
-     * <p>Everything here runs on a helper thread a few seconds after the app started: loading the
-     * camera's key registry ({@code q9.f}) during handleLoadPackage blocks its main thread in
-     * DataMigrateHelper and ANRs the camera (measured 15:03, stack in /data/anr). By the time the
-     * POP panel exists those classes are already initialised by the app itself, so the lookups are
-     * safe here.
+     * Wires the panel. Round 69 needed a helper thread because loading the camera's key registry
+     * ({@code q9.f}) during handleLoadPackage blocks its main thread in DataMigrateHelper and ANRs
+     * the camera (measured 15:03, stack in /data/anr); by the time the POP panel exists those
+     * classes are already initialised by the app itself, so the lookups are safe here.
      */
     private static void installValueSync(ClassLoader classLoader) {
         Thread thread = new Thread(() -> {
             try {
                 Thread.sleep(3000);
-                helperClass = XposedHelpers.findClass("com.coui.appcompat.searchview.e", classLoader);
-                Class<?> panel = XposedHelpers.findClass("nf.o2", classLoader);
-                XposedBridge.hookAllMethods(panel, "K", new XC_MethodHook() {
+                itemsField = symbols.field(PopAdjustSymbols.ITEMS);
+                menuMethod = symbols.method(PopAdjustSymbols.MENU);
+                panelMethod = symbols.method(PopAdjustSymbols.PANEL);
+                Class<?>[] parameters = panelMethod.getParameterTypes();
+                if (parameters.length != 2 || parameters[0] != int.class || parameters[1] == null) {
+                    Log.i(TAG, "M2.2 disabled: panel-signature-unexpected");
+                    return;
+                }
+                keyType = parameters[1];
+                XposedBridge.hookMethod(menuMethod, new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.args.length > 0 && param.args[0] instanceof Integer) {
-                            int index = (Integer) param.args[0];
-                            String suffix = index == 0 ? "retro_0" : String.valueOf(index);
-                            if (!suffix.equals(keySuffix)) Log.i(TAG, "menu filter index=" + index + " suffix=" + suffix);
-                            keySuffix = suffix;
-                        }
-                        capturePanel(param.thisObject);
-                        syncFromKeys("menu refresh");
+                        panel = param.thisObject;
+                        readPanel("menu");
+                    }
+                });
+                XposedBridge.hookMethod(panelMethod, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        onCallback(param.args);
                     }
                 });
                 // POP 基础 is NOT supported (measured 11-10): painting the texture gl.o.p0 samples
@@ -133,9 +202,13 @@ public final class PopAdjustNative {
                     private int changes;
 
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        // Diagnostics: does the filter adapter run at all when no filter is chosen
-                        // (the POP 基础 look never reaches MsRenderHDRTexture)? Args from the
-                        // signature: 0 width, 1 height, 2 inTexture, 3 outTexture, 6 filter name.
+                        // Diagnostics: the adapter's filter-switch line. Args from the signature:
+                        // 0 width, 1 height, 2 inTexture, 3 outTexture, 6 filter name.
+                        // M4.2: POP 基础 reaches this adapter too now (neutral table injection,
+                        // PopBaseFilter), and with it the Meishe preview hook in soft_light.cpp.
+                        // That hook is the single writer of the four sliders for both 基础 and a
+                        // real look. Do NOT call nativeApplyTexture here as well: measured 2x
+                        // calls (hdr hook #2700 / called #5400) when both ran for one frame.
                         if (param.args.length > 6) {
                             String filter = String.valueOf(param.args[6]);
                             if (!filter.equals(lastFilter) && changes < 20) {
@@ -147,32 +220,6 @@ public final class PopAdjustNative {
                         }
                         pollValues();
                     }
-
-                    /**
-                     * Round 71 continuation: POP 基础 now reaches this adapter through the neutral
-                     * table (PopBaseFilter), and its output texture is what the viewfinder shows.
-                     * The native pass was written to be called here (see nativeApplyTexture), so
-                     * draw the four sliders on that texture whenever 基础 is the active look.
-                     * Real filters keep using the Meishe hook; PopBaseFilter.isInjected() is only
-                     * true for the injected 基础 case, which avoids a double application.
-                     */
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
-                        if (!PopBaseFilter.isInjected() || param.args.length < 4) return;
-                        Object width = param.args[0];
-                        Object height = param.args[1];
-                        Object out = param.args[3];
-                        if (!(width instanceof Integer) || !(height instanceof Integer)
-                            || !(out instanceof Integer)) return;
-                        int texture = (Integer) out;
-                        int w = (Integer) width;
-                        int h = (Integer) height;
-                        if (texture <= 0 || w <= 0 || h <= 0) return;
-                        try {
-                            nativeApplyTexture(texture, w, h);
-                        } catch (Throwable ignored) {
-                            // GL context not ready on this frame
-                        }
-                    }
                 });
                 Log.i(TAG, "value sync installed");
             } catch (Throwable error) {
@@ -183,45 +230,261 @@ public final class PopAdjustNative {
         thread.start();
     }
 
-    /** Remembers the four DataKey objects from the menu items (matched by the key's name). */
-    private static void capturePanel(Object panel) {
-        Object list = field(panel, "p");
-        if (!(list instanceof java.util.List)) return;
-        for (Object item : (java.util.List<?>) list) {
-            Object key = field(item, "g");
-            if (key == null) continue;
-            String name = String.valueOf(field(key, "f"));
-            if (name.contains("color_temperature")) keyTemp = key;
-            else if (name.contains("color_tone")) keyTone = key;
-            else if (name.contains("light_sense")) keyLight = key;
-            else if (name.contains("saturation")) keySat = key;
+    // --- the panel's own values ---------------------------------------------------------------
+
+    /**
+     * One round over the panel's entry list. The menu refresh has just written every entry's
+     * current value, so this reads the same numbers the UI shows and never calls DataManager.
+     */
+    private static synchronized int readPanel(String src) {
+        if (panelBroken) return -1;
+        int found = absorbPanel(src);
+        if (found < 0 || found == 0) return found;
+        if (found < 4) {
+            incomplete(src, found);
+            return found;
         }
+        publishToNative(src);
+        return found;
     }
 
-    /** Reads the four DataKeys the panel itself reads and pushes them when they moved. */
-    private static synchronized void syncFromKeys(String why) {
-        if (helperClass == null || keySat == null) return;
-        int sat = keyInt(keySat), light = keyInt(keyLight), tone = keyInt(keyTone), temp = keyInt(keyTemp);
-        if (sat == Integer.MIN_VALUE || light == Integer.MIN_VALUE || tone == Integer.MIN_VALUE
-                || temp == Integer.MIN_VALUE) return;
-        if (sat == gSat && light == gLight && tone == gTone && temp == gTemp) return;
-        nativeSetValues(sat, light, tone, temp, active);
-        gSat = sat; gLight = light; gTone = tone; gTemp = temp;
-        String what = "sat/light/tone/temp=" + sat + "/" + light + "/" + tone + "/" + temp
-            + " mode=panel active=" + active;
-        if (!what.equals(last)) {
-            last = what;
-            Log.i(TAG, what + " (" + why + ")");
-        }
-    }
-
-    private static int keyInt(Object key) {
+    /**
+     * Copies the four sliders out of the entry list into {@link #SLOT}; returns how many of the four
+     * this round read (-1 means "skip this round", 0 means "the list was there but no slider entry").
+     * The count is per round on purpose: a round that reads all four publishes, so a filter switch or
+     * the 500 ms poll keeps the pass in step instead of only the first round after the panel appears.
+     */
+    private static int absorbPanel(String src) {
+        Object host = panel;
+        if (host == null || itemsField == null) return 0;
+        Object list;
         try {
-            Object value = XposedHelpers.callStaticMethod(helperClass, "d", key, keySuffix, Integer.class, 0);
-            return value instanceof Integer ? (Integer) value : Integer.MIN_VALUE;
+            list = itemsField.get(host);
         } catch (Throwable error) {
-            return Integer.MIN_VALUE;
+            disable("panel-items-unexpected");
+            return -1;
         }
+        if (!(list instanceof List)) {
+            disable("panel-items-unexpected");
+            return -1;
+        }
+        int found = 0;
+        boolean[] seenNow = new boolean[4];
+        for (Object item : (List<?>) list) {
+            if (item == null) continue;
+            if (!itemFields(item)) {
+                disable("panel-items-unexpected");
+                return -1;
+            }
+            Object key;
+            Object value;
+            try {
+                key = itemKey.get(item);
+                value = itemValue.get(item);
+            } catch (Throwable error) {
+                disable("panel-items-unexpected");
+                return -1;
+            }
+            // The reset card of the panel carries no DataKey; it is not one of the four sliders.
+            if (key == null || !(value instanceof Integer)) continue;
+            String name = effectName(key);
+            if (name == null) continue;
+            if (name.isEmpty()) {                          // two different effect names: ambiguous
+                once("key-ambiguous", "panel key ambiguous, round skipped");
+                return -1;
+            }
+            int slot = slot(name);
+            if (slot < 0) continue;                        // e.g. ..._soft is not a slider
+            if (!seenNow[slot]) {
+                seenNow[slot] = true;
+                found++;
+            }
+            setSlot(slot, (Integer) value, src);
+        }
+        if (!panelSeen) {
+            panelSeen = true;
+            Log.i(TAG, "panel ready: host=" + host.getClass().getName()
+                + " items=" + ((List<?>) list).size()
+                + " menu=" + menuMethod.getName() + " listener=" + PopAdjustSymbols.PANEL);
+            startPolling();
+        }
+        return found;
+    }
+
+    /** Caches the entry's two fields: the one DataKey and the one non-static, non-final int. */
+    private static boolean itemFields(Object item) {
+        Class<?> type = item.getClass();
+        if (type == itemClass) return itemKey != null;
+        Field key = null;
+        Field value = null;
+        for (Class<?> owner = type; owner != null && owner != Object.class;
+                owner = owner.getSuperclass()) {
+            for (Field candidate : owner.getDeclaredFields()) {
+                int flags = candidate.getModifiers();
+                if (Modifier.isStatic(flags)) continue;
+                if (candidate.getType() == keyType) {
+                    if (key != null) return false;
+                    key = candidate;
+                } else if (candidate.getType() == int.class && !Modifier.isFinal(flags)) {
+                    if (value != null) return false;
+                    value = candidate;
+                }
+            }
+        }
+        if (key == null || value == null) return false;
+        key.setAccessible(true);
+        value.setAccessible(true);
+        itemClass = type;
+        itemKey = key;
+        itemValue = value;
+        return true;
+    }
+
+    /**
+     * The DataKey's effect name: "saturation" and friends. Null when this key is not an effect key
+     * at all, "" when two different String fields disagree, so the caller can tell "not ours" from
+     * "ambiguous". No obfuscated field name is assumed: every String field is looked at.
+     */
+    private static String effectName(Object key) {
+        Class<?> type = key.getClass();
+        if (type != keyClass) {
+            List<Field> names = new ArrayList<>();
+            for (Class<?> owner = type; owner != null && owner != Object.class;
+                    owner = owner.getSuperclass()) {
+                for (Field candidate : owner.getDeclaredFields()) {
+                    if (Modifier.isStatic(candidate.getModifiers())) continue;
+                    if (candidate.getType() != String.class) continue;
+                    candidate.setAccessible(true);
+                    names.add(candidate);
+                }
+            }
+            keyNames = names.toArray(new Field[0]);
+            keyClass = type;
+        }
+        if (keyNames == null) return null;
+        if (keyNames.length == 0) return "";          // no String field: not a readable key
+        String name = null;
+        for (Field field : keyNames) {
+            Object raw;
+            try {
+                raw = field.get(key);
+            } catch (Throwable error) {
+                return "";
+            }
+            if (!(raw instanceof String)) continue;
+            String text = (String) raw;
+            int at = text.indexOf(EFFECT);
+            if (at < 0) continue;
+            String tail = text.substring(at + EFFECT.length());
+            if (name != null && !name.equals(tail)) return "";
+            name = tail;
+        }
+        return name;
+    }
+
+    private static int slot(String name) {
+        for (int i = 0; i < NAMES.length; i++) {
+            if (NAMES[i].equals(name)) return i;
+        }
+        return -1;
+    }
+
+    /** One line per change, so the log proves "which key, which value, where it came from". */
+    private static void setSlot(int slot, int value, String src) {
+        boolean changed = !SEEN[slot] || SLOT[slot] != value;
+        SLOT[slot] = value;
+        SEEN[slot] = true;
+        if (changed) Log.i(TAG, "panel k=" + NAMES[slot] + " v=" + value + " src=" + src);
+    }
+
+    /** A drag: the listener already carries the new number and the key it belongs to. */
+    private static synchronized void onCallback(Object[] args) {
+        if (panelBroken || args == null || args.length < 2) return;
+        if (!(args[0] instanceof Integer) || args[1] == null) return;
+        String name = effectName(args[1]);
+        if (name == null) return;                          // not an effect key
+        if (name.isEmpty()) return;                        // ambiguous
+        int slot = slot(name);
+        if (slot < 0) {
+            // The same listener also serves 柔光 (_soft) and the master panel; only log it once.
+            once("not-slider", "panel k=" + name + " v=" + args[0] + " src=cb (not a slider)");
+            return;
+        }
+        setSlot(slot, (Integer) args[0], "cb");
+        lastCallbackAt = SystemClock.uptimeMillis();
+        if (!complete()) return;
+        publishToNative("cb");
+    }
+
+    private static boolean complete() {
+        for (boolean seen : SEEN) {
+            if (!seen) return false;
+        }
+        return true;
+    }
+
+    /** The only writer of {@link PopAdjustLive}: a complete set, or an explicit all-zero reset. */
+    private static void publishToNative(String src) {
+        int sat = SLOT[0];
+        int light = SLOT[1];
+        int tone = SLOT[2];
+        int temp = SLOT[3];
+        gSat = sat;
+        gLight = light;
+        gTone = tone;
+        gTemp = temp;
+        PopAdjustLive.publish(sat, light, tone, temp);
+        nativeSetValues(sat, light, tone, temp, active);
+        boolean zero = sat == 0 && light == 0 && tone == 0 && temp == 0;
+        boolean reset = zero && pushed && !lastZero;   // 重置 = 从非零掉到全零，首轮全零不算重置
+        lastZero = zero;
+        pushed = true;
+        String what = "panel push sat=" + sat + " light=" + light + " tone=" + tone
+            + " temp=" + temp + " active=" + active;
+        if (!what.equals(lastPush)) {
+            lastPush = what;
+            Log.i(TAG, what + (reset ? " (reset)" : ""));
+        }
+    }
+
+    private static void incomplete(String src, int found) {
+        String line = found + "/4 (" + src + ")";
+        if (line.equals(incomplete)) return;
+        incomplete = line;
+        Log.i(TAG, "panel incomplete: " + line);
+    }
+
+    private static void disable(String reason) {
+        if (panelBroken) return;
+        panelBroken = true;
+        Log.i(TAG, "M2.2 disabled: " + reason);
+    }
+
+    private static void once(String key, String message) {
+        if (DIAGS.containsKey(key)) return;    // keyed, not message-keyed: a moving value stays quiet
+        DIAGS.put(key, message);
+        Log.i(TAG, message);
+    }
+
+    /** Starts only once the panel has been seen; the fallback poll below keeps the pass in step. */
+    private static void startPolling() {
+        if (pollStarted) return;
+        pollStarted = true;
+        Thread poll = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(CHECK_MS);
+                } catch (InterruptedException stop) {
+                    return;
+                }
+                try {
+                    pollValues();
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "jiege-pop-poll");
+        poll.setDaemon(true);
+        poll.start();
     }
 
     /** True while the POP render mode is on; used by the round-70 基础 GL probe. */
@@ -229,13 +492,17 @@ public final class PopAdjustNative {
         return active;
     }
 
-    /** Runs on the preview thread; cheap, throttled. */
+    /** Runs on the preview thread and on the poll thread; cheap, throttled. */
     private static void pollValues() {
-        if (!active) return;
+        if (!active || panel == null) return;
         long now = SystemClock.uptimeMillis();
-        if (now - lastSyncAt < 200) return;
+        // A drag writes the DataStore, and only the menu refresh copies it back into the entries.
+        // For one second after a callback the callback value is the fresher one, so do not let the
+        // poll overwrite it with the stale entry.
+        if (now - lastCallbackAt < CALLBACK_HOLD_MS) return;
+        if (now - lastSyncAt < CHECK_MS) return;
         lastSyncAt = now;
-        syncFromKeys("poll");
+        readPanel("poll");
     }
 
     /** Runs on the Meishe GL thread; cheap when nothing is set. */
@@ -246,23 +513,34 @@ public final class PopAdjustNative {
     }
 
     /**
-     * The setter hooks only refresh the marker state and nudge a value sync. They used to push the
-     * four {@code Lut3dDataManager} fields directly, but those are a single cache while the panel
-     * stores the values per filter: in every filter except 流光 the cache was stale/zero and fought
-     * the per-filter DataKeys (measured 15:57: one line pushed 0, the next pushed 67, 20 times a
-     * second). The DataKeys are the only source of truth now.
+     * The setter hooks only refresh the marker state and nudge a value sync; the numbers come from
+     * the panel now. They used to push the four {@code Lut3dDataManager} fields directly, but those
+     * are a single cache while the panel stores the values per filter: in every filter except 流光
+     * the cache was stale/zero and fought the per-filter keys (measured 15:57: one line pushed 0,
+     * the next pushed 67, 20 times a second).
      */
     private static synchronized void push(String why) {
         long now = SystemClock.uptimeMillis();
-        if (now - checkedAt < 50 && !"mode".equals(why)) return;   // the setters arrive in bursts
+        if (now - checkedAt < 50) return;   // the setters arrive in bursts
         checkedAt = now;
         boolean off = OFF.exists();
         if (off != switchedOff) {
             switchedOff = off;
             Log.i(TAG, off ? "drawing off (marker)" : "drawing on");
         }
-        nativeSetPreviewOn(!off);
-        syncFromKeys(why);
+        // When the module has staged the Reno SC32 tables, POP preview's vendor combined LUT
+        // consumes them and applies the four values; our own GL preview pass would apply them a
+        // second time (1347 A/B made 光感/自然饱和度 too strong). Keep the GL pass off in that
+        // case. Without the tables (old module) the GL pass remains the fallback preview path.
+        nativeSetPreviewOn(!off && !RENO_SC_TABLE.isFile());
+        int read = panel == null ? 0 : readPanel(why);
+        if (read <= 0) resend();   // nothing usable this round: keep native on the last published set
+    }
+
+    /** Native loses its copy when the renderer is rebuilt; re-sends the last complete set. */
+    private static void resend() {
+        if (!complete()) return;
+        nativeSetValues(SLOT[0], SLOT[1], SLOT[2], SLOT[3], active);
     }
 
     private static Object lutSingleton() {
@@ -274,28 +552,6 @@ public final class PopAdjustNative {
         } catch (Throwable ignored) {
             return null;
         }
-    }
-
-    private static Object field(Object target, String name) {
-        if (target == null) return null;
-        try {
-            for (Class<?> type = target.getClass(); type != null && type != Object.class;
-                    type = type.getSuperclass()) {
-                try {
-                    Field field = type.getDeclaredField(name);
-                    field.setAccessible(true);
-                    return field.get(target);
-                } catch (NoSuchFieldException ignored) {
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private static int intField(Object target, String name) {
-        Object value = field(target, name);
-        return value instanceof Integer ? (Integer) value : 0;
     }
 
     private static native void nativeSetValues(int sat, int light, int tone, int temp, boolean active);

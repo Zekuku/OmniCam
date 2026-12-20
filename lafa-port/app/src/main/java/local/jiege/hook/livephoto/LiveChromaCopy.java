@@ -23,11 +23,15 @@ public final class LiveChromaCopy {
 
     public static void installCamera(ClassLoader loader) {
         Log.guard(TAG, "live watermark chroma", () -> {
-            Class<?> session = XposedHelpers.findClass("oh.e2", loader);
-            Class<?> presenter = XposedHelpers.findClass("oh.y1", loader);
-            Class<?> encoder = XposedHelpers.findClass("mh.b0", loader);
-            Class<?> packet = XposedHelpers.findClass("ih.a", loader);
-            Class<?> flags = XposedHelpers.findClass("nh.a", loader);
+            // 7.006.424: sh.w1 is the live photo session, sh.r1 the live photo presenter, qh.y the
+            // clip encoder and mh.a the packet its A8 takes (both renamed by R8 in this build).
+            Class<?> session = XposedHelpers.findClass("sh.w1", loader);
+            Class<?> presenter = XposedHelpers.findClass("sh.r1", loader);
+            Class<?> encoder = XposedHelpers.findClass("qh.y", loader);
+            Class<?> packet = XposedHelpers.findClass("mh.a", loader);
+            // The operation bitmask (field a) is the one sh.r1.onResume rebuilds; 7.006.424 moved
+            // that class to rh.a (sh.r1's onResume does sget/sput Lrh/a;->a:I).
+            Class<?> flags = XposedHelpers.findClass("rh.a", loader);
             Class<?> bufferUtils = XposedHelpers.findClass(
                 "com.oplus.camera.common.utils.HardwareBufferUtils", loader);
 

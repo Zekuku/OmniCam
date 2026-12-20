@@ -27,8 +27,10 @@ for dir in ricoh_gr pop_port odm jiege; do
   rm -rf "$CAM/files/$dir" || exit 1
 done
 rm -rf /data/adb/lafa_palette || exit 1
+rm -rf /data/user/0/com.coloros.gallery3d/files/jiege_ipu \
+       /data/user/0/com.coloros.gallery3d/files/jiege || exit 1
 
-for flag in pop hp wide21 pop_frame xpan palette_on palette_applied sc_lut_applied \
+for flag in pop hp wide21 pop_frame xpan sc_lut_applied \
     master_applied hp_applied hp_mounted xpan_applied; do
   rm -f "$MODDIR/config/$flag" || exit 1
 done

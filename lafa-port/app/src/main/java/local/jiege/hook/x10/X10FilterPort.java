@@ -188,7 +188,7 @@ public final class X10FilterPort {
      */
     private static String catalogLabel(Object model, String type) {
         String mode = ModeName.of(model);
-        FilterEntry entry = FilterCatalog.get(FilterScope.ofMode(mode)).find(type);
+        FilterEntry entry = FilterCatalog.get().find(type);
         return entry == null ? null : entry.label;
     }
 

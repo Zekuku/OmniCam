@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.util.Locale;
 import local.jiege.hook.common.Log;
 import local.jiege.hook.common.Settings;
+import local.jiege.hook.pop.PopGate;
 import local.jiege.settings.ModuleSettings;
 
 /**
@@ -25,6 +26,8 @@ import local.jiege.settings.ModuleSettings;
  */
 public final class NaturalMode {
     private static final String TAG = "NaturalMode";
+    private static final boolean LAFA = "RMX5200".equals(android.os.Build.MODEL)
+        || "RE6030L1".equals(android.os.Build.DEVICE);
     private static final String STOCK_JSON = "/odm/etc/camera/conf_tuning_params.json";
     private static final File ROOT = new File("/data/user/0/com.oplus.camera/files/jiege/natural");
     private static final long CHECK_INTERVAL_MS = 500;
@@ -50,6 +53,12 @@ public final class NaturalMode {
     private static String failedConfig;
     private static long failedConfigAt;
     private static native void setSoftenMode(boolean enabled);
+    private static native void installToningHooks(boolean sunset, boolean ldr);
+    private static native void setToningOff(boolean sunset, boolean ldr);
+    private static native void installPhotoDetail();
+    private static native void setPhotoDetail(boolean tele, int soften);
+    private static boolean sunsetOff;
+    private static boolean ldrOff;
     /** Temporary: scan this process for the decrypted decision configs (25MP investigation). */
     private static native int nativeScanPlaintext();
     private static native String nativeProbeSymbols();
@@ -62,8 +71,13 @@ public final class NaturalMode {
             local.jiege.hook.common.Symbols.get().method("ModeSwitch.switch"), new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     String to = (String) param.args[1];
-                    if (to != null && !to.isEmpty())
+                    if (to != null && !to.isEmpty()) {
                         setSoftenMode(!"professional".equals(to) && !"gr".equals(to));
+                        if (!"common".equals(to)) {
+                            updateToning(false, false);
+                            if (LAFA) setPhotoDetail(false, 0);
+                        }
+                    }
                 }
             }));
         Log.guard(TAG, "settings sync", () -> XposedBridge.hookAllMethods(CaptureRequest.Builder.class, "build",
@@ -72,21 +86,33 @@ public final class NaturalMode {
                     sync();
                 }
             }));
+        if (Settings.get(ModuleSettings.NATURAL_MODE)) {
+            boolean sunset = Settings.get(ModuleSettings.NATURAL_NO_SUNSET);
+            boolean ldr = Settings.get(ModuleSettings.NATURAL_NO_LDR);
+            boolean detail = LAFA && (Settings.get(ModuleSettings.NATURAL_NO_TELE_CONTRAST)
+                || Settings.getInt(ModuleSettings.NATURAL_SOFTEN) > 0);
+            if (sunset || ldr || detail) {
+                Log.guard(TAG, "toning capture scope",
+                    () -> installToningCaptureHook(classLoader, sunset, ldr, detail));
+            }
+            if (Settings.get(ModuleSettings.NATURAL_NO_TELE_SR)) {
+                Log.guard(TAG, "AI telescope zoom", NaturalTeleSr::install);
+            }
+        }
         if (new File(ROOT.getParentFile(), "decision_log").isFile()) {
             Log.guard(TAG, "decision log", () -> hookDecisionLog(classLoader));
         }
-        // POP master switch: with POP off the module also drops POP's config layers, so the support
-        // flag must answer false — otherwise the mode library puts the retroCamera row back and
-        // entering it opens a mode whose configs are gone (frozen viewfinder). A settings read
-        // failure fails open (POP keeps working).
-        boolean pop = true;
-        try {
-            pop = Settings.get(ModuleSettings.POP_MODE);
-        } catch (Throwable error) {
-            Log.e(TAG, "POP switch", error);
+        // POP master switch: one shared gate with ModuleEntry (see PopGate). With POP off the
+        // module also drops POP's config layers, so the support flag must answer false — otherwise
+        // the mode library puts the retroCamera row back and entering it opens a mode whose configs
+        // are gone (frozen viewfinder). An unreadable settings mirror counts as not ready, not as on.
+        if (PopGate.enabled()) {
+            installPopProbe(classLoader);
+        } else {
+            String reason = PopGate.reason();
+            if ("off".equals(reason)) Log.i(TAG, "POP switch off: support probe not installed");
+            else Log.i(TAG, "POP not ready (" + reason + "): support probe not installed");
         }
-        if (pop) installPopProbe(classLoader);
-        else Log.i(TAG, "POP switch off: support probe not installed");
         Log.i(TAG, "installed");
     }
 
@@ -161,7 +187,7 @@ public final class NaturalMode {
             });
         });
         // Diagnostics: is the retro presenter / RetroCameraUI actually created?
-        Log.guard(TAG, "pop presenter probe", () -> {
+        Log.optionalGuard(TAG, "pop presenter probe", () -> {
             Class<?> registry = XposedHelpers.findClass("jb.x0", classLoader);
             XposedBridge.hookAllMethods(registry, "N", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -187,7 +213,7 @@ public final class NaturalMode {
         });
         // Why do POP's film filters render a black viewfinder? Log what the preview request actually
         // carries (retro filter type + the open flags), at most twice a second.
-        Log.guard(TAG, "pop filter probe", () -> {
+        Log.optionalGuard(TAG, "pop filter probe", () -> {
             Class<?> presenter = XposedHelpers.findClass("gg.p", classLoader);
             XposedBridge.hookAllMethods(presenter, "s2", new XC_MethodHook() {
                 private long lastAt;
@@ -362,6 +388,7 @@ public final class NaturalMode {
                 }
             });
         });
+        }
         PopTrace.install(classLoader, new File(ROOT.getParentFile(), "pop_trace"));
         // Round 54 (Zeku, 11-06): the viewfinder used to be redirected to *_preview.bin copies
         // (PopPreviewSplit) so the still tables could be calibrated separately. That split is
@@ -369,10 +396,8 @@ public final class NaturalMode {
         // Rollback: put PopPreviewSplit.install(classLoader) back here, re-add the *_preview.bin
         // copies from artifacts/pop/color_unify/before/ and restore the split LUT set.
         PopLutUnify.install(classLoader);
-        // 流光胶片's 「灼影」light leak: the stock LightFlow effect, re-enabled through the SDK's
-        // POP gate and switched on for the still instance as well.
-        PopGlow.install(classLoader);
-        }
+        // 流光 is now the stock Meishe LightFlow effect from the Opus-patched libmsnativefilter.so
+        // mounted by the module; the old app-side PopGlow overlay is retired to avoid doubling it.
     }
 
     /**
@@ -461,7 +486,38 @@ public final class NaturalMode {
         checkedAt = now;
         boolean on = Settings.get(ModuleSettings.NATURAL_MODE);
         syncConfig(on && Settings.get(ModuleSettings.NATURAL_NO_AI_DETAIL), on && Settings.get(ModuleSettings.NATURAL_NO_LCE));
-        syncSoften(on ? Settings.getInt(ModuleSettings.NATURAL_SOFTEN) : 0);
+        syncSoften(on && !LAFA ? Settings.getInt(ModuleSettings.NATURAL_SOFTEN) : 0);
+    }
+
+    private static void installToningCaptureHook(ClassLoader loader, boolean sunset, boolean ldr, boolean detail) {
+        String sdk = "com.oplus.ocs.camera.";
+        Class<?> tagType = XposedHelpers.findClass(sdk + "common.util.CameraRequestTag", loader);
+        java.lang.reflect.Field mode = XposedHelpers.findField(tagType, "mCaptureMode");
+        XposedHelpers.findAndHookMethod(sdk + "consumer.ApsProcessor", loader, "createMetaItemInfo", tagType,
+            new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                    Object tag = param.args[0];
+                    boolean photo = tag != null && "photo_mode".equals(mode.get(tag))
+                        && Settings.get(ModuleSettings.NATURAL_MODE);
+                    updateToning(photo && sunset && Settings.get(ModuleSettings.NATURAL_NO_SUNSET),
+                        photo && ldr && Settings.get(ModuleSettings.NATURAL_NO_LDR));
+                    if (detail) {
+                        setPhotoDetail(photo && Settings.get(ModuleSettings.NATURAL_NO_TELE_CONTRAST),
+                            photo ? Settings.getInt(ModuleSettings.NATURAL_SOFTEN) : 0);
+                    }
+                }
+            });
+        if (sunset || ldr) installToningHooks(sunset, ldr);
+        if (detail) installPhotoDetail();
+    }
+
+    private static synchronized void updateToning(boolean sunset, boolean ldr) {
+        if (sunset == sunsetOff && ldr == ldrOff) return;
+        setToningOff(sunset, ldr);
+        if (sunset != sunsetOff) Log.i(TAG, "sunset tuning " + (sunset ? "off (photo)" : "stock"));
+        if (ldr != ldrOff) Log.i(TAG, "LDR enhancement " + (ldr ? "off (photo)" : "stock"));
+        sunsetOff = sunset;
+        ldrOff = ldr;
     }
 
     private static void syncConfig(boolean noAiDetail, boolean noLce) {

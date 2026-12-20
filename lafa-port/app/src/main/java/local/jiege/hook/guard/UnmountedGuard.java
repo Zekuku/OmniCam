@@ -52,8 +52,9 @@ public final class UnmountedGuard {
     }
 
     /**
-     * The gallery's palette and filters read the module's basictone and LUT files; with the stock
-     * ones the palette renders garbage, so the gallery features stay off.
+     * The gallery's module filters read the module's LUT files; with the module files unmounted the
+     * filter list would point at missing LUTs, so the gallery filter hook stays off. The palette
+     * editor itself is the ROM's native one and is not affected.
      */
     public static void installGallery() {
         Diagnostics.setFilesMounted(false);

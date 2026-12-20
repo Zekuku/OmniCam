@@ -15,8 +15,8 @@ import local.jiege.hook.common.Log;
  * Read-only probe for the POP adjust panel (round 58). Answers one question: which link of the
  * five-item chain is broken, per item, before any renderer is touched.
  *
- * <p>Round 32 (11-05) found the panel and the chain: {@code xq.f0$d.a(value, DataKey)} routes each
- * item to {@code Lut3dDataManager.{A,u,v,t}} (saturation / light sense / tone / temperature) and
+ * <p>Round 32 (11-05) found the panel and the chain: each item reaches
+ * {@code Lut3dDataManager.{A,u,v,t}} (saturation / light sense / tone / temperature) and
  * {@code BaseMode.{y6,N4,Y3,i4}} (the same four as {@code KEY_MASTER_MODE_*} preview keys), while
  * 去锐化 only swaps the meishe filter type. The four values are baked into one combined table by
  * {@code CombineLutHelper.process}, stored in {@code Lut3dDataManager.c}. Nothing was ever measured:
@@ -24,14 +24,11 @@ import local.jiege.hook.common.Log;
  *
  * <p>What this probe logs (deduplicated, no behaviour change):
  * <ol>
- *   <li>the panel callback ({@code xq.f0$d.a}) - did the item reach the app at all;</li>
  *   <li>the four setters and the combined-table state after them ({@code q()}, {@code f()}), with a
  *       fingerprint of {@code c} so a change is visible without dumping 14739 floats;</li>
  *   <li>the JNI boundary ({@code CombineLutHelper.init/process}) - is the table really recomputed
  *       from the new values, and did {@code init} succeed (it decides {@code N}, which gates
  *       {@code q()});</li>
- *   <li>the preview upload ({@code gl.o.y0}) - {@code c} is pushed to the basic-tone texture only
- *       when {@code i && k && c != null}, so this is the preview-side "did it land" evidence;</li>
  *   <li>the encoder path ({@code gl.x.b}, first few calls) and the preset-switch gate
  *       ({@code TexturePreviewRequest.beginPresetSwitch/commitPendingPresetSwitch} flips {@code k});</li>
  *   <li>{@code BaseMode.getSupportFunction("func_support_video_basic_tone")} and the four setters -
@@ -51,14 +48,6 @@ public final class PopAdjustProbe {
     private static final int GLX_LIMIT = 6;      // gl.x.b is per encoder frame; keep it short
     /** A/B only: text file with the same calls the panel makes, e.g. "sat=-100 base=1". */
     private static final File COMMAND = new File(ROOT, "pop_adjust_cmd");
-    /** Experiment: open the upload gate (k) so a pending combined table is pushed to the preview. */
-    private static final File FORCE_K = new File(ROOT, "pop_adjust_force_k");
-    /**
-     * Experiment: hand the pending table to the preview renderer the way the mode-entry path does
-     * ({@code gl.o.v(lut, lutSize, true)}), and consume the pending flag. Answers whether the POP
-     * preview shader samples that texture at all.
-     */
-    private static final File GLV = new File(ROOT, "pop_adjust_glv");
     /**
      * Experiment: reorder the four ints handed to {@code CombineLutHelper.process}. The native
      * combine takes (saturation, contrast, coldWarm, cyanMagenta) and only the first two ever move
@@ -80,14 +69,10 @@ public final class PopAdjustProbe {
     private static int lines;
     private static int glxLines;
     private static volatile Object modeInstance;
-    private static volatile Object rendererInstance;
     private static volatile ClassLoader appLoader;
-    private static volatile int rendererType = Integer.MIN_VALUE;
     private static long permCheckedAt;
-    private static long forceKCheckedAt;
     private static int[] permCache;
     private static String permLast = "";
-    private static boolean forceKOn;
     private static long commandCheckedAt;
     private static String commandLast = "";
 
@@ -97,11 +82,8 @@ public final class PopAdjustProbe {
     public static void installCamera(ClassLoader classLoader) {
         appLoader = classLoader;
         Log.i(TAG, "installing adjust probe, marker " + MARKER.exists());
-        Log.guard(TAG, "panel callback", () -> hookPanel(classLoader));
         Log.guard(TAG, "lut setters", () -> hookLut(classLoader));
         Log.guard(TAG, "combine jni", () -> hookCombine(classLoader));
-        Log.guard(TAG, "renderer lut", () -> hookRenderer(classLoader));
-        Log.guard(TAG, "preview upload", () -> hookPreviewUpload(classLoader));
         Log.guard(TAG, "encoder path", () -> hookEncoder(classLoader));
         Log.guard(TAG, "base mode keys", () -> hookMode(classLoader));
         Log.guard(TAG, "still meta", () -> hookStill(classLoader));
@@ -131,35 +113,7 @@ public final class PopAdjustProbe {
         Log.i(TAG, message);
     }
 
-    // --- 1. the panel callback -----------------------------------------------------------------
-
-    private static void hookPanel(ClassLoader classLoader) {
-        Class<?> callback = XposedHelpers.findClass("xq.f0$d", classLoader);
-        XposedBridge.hookAllMethods(callback, "a", new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (!on()) return;
-                Object key = param.args.length > 1 ? param.args[1] : null;
-                int value = param.args.length > 0 && param.args[0] instanceof Integer
-                    ? (Integer) param.args[0] : Integer.MIN_VALUE;
-                emit("panel", "panel key " + describeKey(key) + " value " + value);
-            }
-        });
-    }
-
-    private static String describeKey(Object key) {
-        if (key == null) return "null";
-        try {
-            Field name = key.getClass().getDeclaredField("c");
-            name.setAccessible(true);
-            Object value = name.get(key);
-            if (value != null) return String.valueOf(value);
-        } catch (Throwable ignored) {
-        }
-        String text = String.valueOf(key);
-        return text.length() > 90 ? text.substring(0, 90) : text;
-    }
-
-    // --- 2. the four setters and the combined table --------------------------------------------
+    // --- 1. the four setters and the combined table --------------------------------------------
 
     private static void hookLut(ClassLoader classLoader) {
         Class<?> lut = XposedHelpers.findClass(
@@ -207,7 +161,7 @@ public final class PopAdjustProbe {
             + " i=" + getBool(lut, "i") + " k=" + getBool(lut, "k") + " j=" + getBool(lut, "j");
     }
 
-    // --- 3. the JNI boundary -------------------------------------------------------------------
+    // --- 2. the JNI boundary -------------------------------------------------------------------
 
     private static void hookCombine(ClassLoader classLoader) {
         Class<?> combine = XposedHelpers.findClass(
@@ -238,28 +192,6 @@ public final class PopAdjustProbe {
         });
     }
 
-    // --- 4. the preview upload (the decisive "preview consumed it" evidence) --------------------
-
-    private static void hookPreviewUpload(ClassLoader classLoader) {
-        Class<?> gl = XposedHelpers.findClass("com.oplus.camera.common.gl.o", classLoader);
-        XposedBridge.hookAllMethods(gl, "y0", new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (!on()) return;
-                runCommand(classLoader);
-                Object lut = lutSingleton(classLoader);
-                if (lut == null) return;
-                if (forceK()) setBool(lut, "k", true);           // experiment: open the upload gate
-                if (!getBool(lut, "i")) return;                  // no pending table, nothing uploaded
-                if (GLV.exists() && applyGlv(param.thisObject, lut)) return;
-                float[] table = asTable(getField(lut, "c"));
-                if (table == null) return;
-                boolean ready = getBool(lut, "k");                // k = a filter preset switch
-                emit(ready ? "upload" : "blocked", (ready ? "preview upload basic tone " : "upload blocked (k=false) ")
-                    + table(table) + " " + state(lut));
-            }
-        });
-    }
-
     private static Object lutSingleton(ClassLoader classLoader) {
         try {
             Class<?> holder = XposedHelpers.findClass(
@@ -272,52 +204,7 @@ public final class PopAdjustProbe {
         }
     }
 
-    /**
-     * Where the combined table actually enters the preview: {@code co.l.A0} posts it once per mode /
-     * surface change (through {@code co.h} -> {@code gl.o.v}), which is why a slider drag - it only
-     * calls {@code Lut3dDataManager.q()} - never reaches the shader.
-     */
-    private static void hookRenderer(ClassLoader classLoader) {
-        Class<?> renderer = XposedHelpers.findClass("co.l", classLoader);
-        XposedBridge.hookAllMethods(renderer, "A0", new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (!on()) return;
-                Object lut = lutSingleton(classLoader);
-                rendererInstance = param.thisObject;
-                rendererType = param.args.length > 0 && param.args[0] instanceof Integer
-                    ? (Integer) param.args[0] : Integer.MIN_VALUE;
-                emit("a0", "renderer A0(" + join(param.args) + ") table "
-                    + (lut == null ? "lut=null" : table(asTable(getField(lut, "c"))))
-                    + " " + state(lut));
-            }
-        });
-        Class<?> gl = XposedHelpers.findClass("com.oplus.camera.common.gl.o", classLoader);
-        XposedBridge.hookAllMethods(gl, "v", new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (!on()) return;
-                emit("glv", "gl.o.v(" + join(param.args) + ")");
-            }
-        });
-    }
-
-    /** Experiment only: replays what {@code gl.o.v} does on the GL thread with the pending table. */
-    private static boolean applyGlv(Object gl, Object lut) {
-        float[] table = asTable(getField(lut, "c"));
-        if (table == null) return false;
-        int size = getInt(lut, "t");
-        try {
-            XposedHelpers.callMethod(gl, "v", new Class<?>[] {float[].class, int.class, boolean.class},
-                new Object[] {table, size, true});
-            setBool(lut, "i", false);
-            emit("glv-apply", "gl.o.v applied " + table(table) + " size=" + size);
-            return true;
-        } catch (Throwable error) {
-            Log.e(TAG, "gl.o.v", error);
-            return false;
-        }
-    }
-
-    // --- 5. encoder path + preset switch gate --------------------------------------------------
+    // --- 3. encoder path + preset switch gate --------------------------------------------------
 
     private static void hookEncoder(ClassLoader classLoader) {
         Class<?> glx = XposedHelpers.findClass("com.oplus.camera.common.gl.x", classLoader);
@@ -344,7 +231,7 @@ public final class PopAdjustProbe {
         }
     }
 
-    // --- 6. the HAL keys ----------------------------------------------------------------------
+    // --- 4. the HAL keys ----------------------------------------------------------------------
 
     private static void hookMode(ClassLoader classLoader) {
         Class<?> mode = XposedHelpers.findClass("com.oplus.camera.module.BaseMode", classLoader);
@@ -376,7 +263,7 @@ public final class PopAdjustProbe {
         });
     }
 
-    // --- 7. the still path --------------------------------------------------------------------
+    // --- 5. the still path --------------------------------------------------------------------
 
     private static void hookStill(ClassLoader classLoader) {
         Class<?> aps = XposedHelpers.findClass("com.oplus.ocs.camera.consumer.ApsProcessor", classLoader);
@@ -471,7 +358,7 @@ public final class PopAdjustProbe {
             });
     }
 
-    // --- 8. what the meishe filter receives ----------------------------------------------------
+    // --- 6. what the meishe filter receives ----------------------------------------------------
 
     private static void hookFilterFrame(ClassLoader classLoader) {
         Class<?> adapter = XposedHelpers.findClass(
@@ -488,9 +375,17 @@ public final class PopAdjustProbe {
         });
     }
 
-    // --- A/B command file (experiment only; the panel path above is what is being measured) -----
+    // --- A/B command file (experiment only; the panel path is M2.2's listener, not this probe) ---
 
-    /** "sat=-100 light=30 tone=10 temp=-40 base=1" -> the same calls the panel makes. */
+    /**
+     * "sat=-100 light=30 tone=10 temp=-40 base=1" -> the same calls the panel makes.
+     *
+     * <p>M2.4 note: this harness used to be driven from the {@code y0} hook that was deleted, so it
+     * is currently unreachable. It stays because its {@code base=2} branch writes the capture keys
+     * through a DataKey class that M2.1/M2.6 own, and rewriting that path here would put another
+     * stage's class into this stage's diff. It changes nothing while it has no caller, and M2.6
+     * deletes it together with the rest of that experiment.
+     */
     private static void runCommand(ClassLoader classLoader) {
         long now = System.currentTimeMillis();
         if (now - commandCheckedAt < 400) return;
@@ -537,9 +432,7 @@ public final class PopAdjustProbe {
                 Log.e(TAG, "command set " + name, error);
             }
         }
-        if (base == 2) {
-            writeCaptureKeys(lut, done);
-        } else if (base == 1 && modeInstance != null) {
+        if (base == 1 && modeInstance != null) {
             try {
                 XposedHelpers.callMethod(modeInstance, "y6", getInt(lut, "v"));
                 XposedHelpers.callMethod(modeInstance, "N4", getInt(lut, "w"));
@@ -551,36 +444,6 @@ public final class PopAdjustProbe {
             }
         }
         Log.i(TAG, "command applied: " + done + "(" + text + ")");
-    }
-
-    /**
-     * Experiment (base=2): write the four vendor master-mode keys into the capture request the way
-     * BaseMode's setters do when {@code func_support_video_basic_tone} is true. No other change.
-     */
-    private static void writeCaptureKeys(Object lut, StringBuilder done) {
-        if (modeInstance == null) {
-            done.append("(no BaseMode yet) ");
-            return;
-        }
-        String[][] keys = {{"d0", "v"}, {"e0", "w"}, {"g0", "x"}, {"f0", "y"}};
-        try {
-            Object store = XposedHelpers.getObjectField(modeInstance, "W0");
-            Class<?> keyClass = XposedHelpers.findClass("eb.s", appLoader);
-            for (String[] entry : keys) {
-                java.lang.reflect.Field field = keyClass.getDeclaredField(entry[0]);
-                field.setAccessible(true);
-                Object key = field.get(null);
-                if (key == null) continue;
-                XposedHelpers.callMethod(store, "v",
-                    new Class<?>[] {android.hardware.camera2.CaptureRequest.Key.class, Object.class,
-                        boolean.class},
-                    new Object[] {key, getInt(lut, entry[1]), true});
-                done.append("cap(").append(((android.hardware.camera2.CaptureRequest.Key<?>) key).getName())
-                    .append("=").append(getInt(lut, entry[1])).append(") ");
-            }
-        } catch (Throwable error) {
-            Log.e(TAG, "capture keys", error);
-        }
     }
 
     private static String booleanSetter(String name) {
@@ -644,26 +507,6 @@ public final class PopAdjustProbe {
         }
         permCache = parsed;
         return permCache;
-    }
-
-    private static boolean forceK() {
-        long now = System.currentTimeMillis();
-        if (now - forceKCheckedAt < 400) return forceKOn;
-        forceKCheckedAt = now;
-        boolean wanted = FORCE_K.exists();
-        if (wanted != forceKOn) Log.i(TAG, wanted ? "force k on" : "force k off");
-        forceKOn = wanted;
-        return forceKOn;
-    }
-
-    private static void setBool(Object target, String name, boolean value) {
-        try {
-            Field field = target.getClass().getDeclaredField(name);
-            field.setAccessible(true);
-            field.setBoolean(target, value);
-        } catch (Throwable error) {
-            Log.e(TAG, "set " + name, error);
-        }
     }
 
     private static boolean getBool(Object target, String name) {

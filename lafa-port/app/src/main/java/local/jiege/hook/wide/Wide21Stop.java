@@ -21,19 +21,19 @@ import local.jiege.hook.common.Log;
  * <pre>
  *   com.oplus.available.sat.all.zoomvalues   ← 0.6(16),1(24),…,12(289) 只提供「比例→焦距」标签
  *   com.oplus.ultar.wide.zoom.point.value    → 0.6   ┐
- *   （代码里写死的 1.0）                       → 1.0   │ e2.G 逐档 addClickPoints
+ *   （代码里写死的 1.0）                       → 1.0   │ d2.H 逐档 addClickPoints
  *   com.oplus.dual.zoom.value                → 2.0   │   ↓
- *   com.oplus.second.zoom.point.specific.value → 3.0   │ e2.b = 点档列表（=轮盘上那 5 个圈）
- *   com.oplus.more.tele.zoom.point.value     → 6.0   ┘ e2.c = 全部档位，给 ZoomSeekBar
+ *   com.oplus.second.zoom.point.specific.value → 3.0   │ d2.b = 点档列表（=轮盘上那 5 个圈）
+ *   com.oplus.more.tele.zoom.point.value     → 6.0   ┘ d2.c = 全部档位，给 ZoomSeekBar
  * </pre>
  *
  * <p>第七十四轮（Zeku 要求轮盘 6 个圈、升序 0.6/0.8/1/2/3/6）：点档名单上限是 6，而第六个点档
  * 是 10.0 —— 实机从来不画它。于是把这个废格子回收给 1.0，同时 1.0 那格改成 0.875，
- * 再把 {@code e2.b} 排成升序，就得到 0.6 / 0.875 / 1.0 / 2 / 3 / 6 六档。
+ * 再把 {@code d2.b} 排成升序，就得到 0.6 / 0.875 / 1.0 / 2 / 3 / 6 六档。
  *
  * <p>第七十五轮（Zeku 要求把 6× 换成 2.7×）：HAL 的 wide→tele 分界就在 2.7
  * （{@code [SATSwitchRatio] CameraSwitchRatio = 0.875; 2.7}），2.7 正是长焦原生倍率
- * （物理 15.38mm / 等效 65mm）。所以 {@code e2.i} 里 6.0 那一档直接改成 2.7，轮盘变成
+ * （物理 15.38mm / 等效 65mm）。所以 {@code d2.i} 里 6.0 那一档直接改成 2.7，轮盘变成
  * 0.6 / 0.875 / 1 / 2 / 2.7 / 3 —— 点 2.7 就是「刚换到长焦、不再裁」。
  *
  * <p>第七十六轮（大师模式）：大师模式的「默认广角焦段」是 1.16(28mm)，所以点档基准变成 1.1、
@@ -42,11 +42,11 @@ import local.jiege.hook.common.Log;
  *
  * <p>所有改动都不碰「启动时的变焦」——启动仍是 1.0，符合相机"自己请求的变焦=实际变焦"：
  * <ol>
- *   <li>钩 {@code e2.i(F)} / {@code e2.j(F)}（addClickPoints / addZoomPoints）：把 1.0 那一档
- *       换成 <b>0.875</b>；{@code e2.i} 里 10.0 那一格换成 1.0、6.0 那一格换成 <b>2.7</b>，
+ *   <li>钩 {@code d2.i(F)} / {@code d2.j(F)}（addClickPoints / addZoomPoints）：把 1.0 那一档
+ *       换成 <b>0.875</b>；{@code d2.i} 里 10.0 那一格换成 1.0、6.0 那一格换成 <b>2.7</b>，
  *       并把点档列表排序；</li>
  *   <li>钩 {@code CameraConfig.u("com.oplus.available.sat.all.zoomvalues")}：把 {@code 0.875(21)}
- *       插进列表，好让 0.875 那一档有「21mm」标签（{@code vl.g.b} = 焦距）。原 1(24) 保留。</li>
+ *       插进列表，好让 0.875 那一档有「21mm」标签（{@code yl.g.b} = 焦距）。原 1(24) 保留。</li>
  * </ol>
  *
  * <p>HAL 的另一半：{@code [SATSwitchRatio]} 的换镜头点必须挪到 0.875，否则 0.875 会被判给超广角
@@ -79,10 +79,10 @@ public final class Wide21Stop {
         new File("/data/user/0/com.oplus.camera/files/jiege/hasselblad_hp");
     /** 0.875 = 21/24：主摄满幅 21mm，HAL 的换镜头点也要一起挪到这里。 */
     private static final float RATIO = 0.875f;
-    /** 轮盘上 1x 那一档的原始比例（e2 里写死 1.0f）。 */
+    /** 轮盘上 1x 那一档的原始比例（d2 里写死 1.0f）。 */
     private static final float ONE = 1.0f;
     /**
-     * 第六个点档（10x）：实机从来画不出来，白占 e2.i 的 6 个名额。
+     * 第六个点档（10x）：实机从来画不出来，白占 d2.i 的 6 个名额。
      * 第七十四轮回收它改回 1.0，轮盘就能同时有 0.6 / 0.875 / 1 / 2 / 3 / 6 六档。
      */
     private static final float UNUSED_SLOT = 10.0f;
@@ -105,15 +105,15 @@ public final class Wide21Stop {
     private static final float PRO_BASE = 1.16f;
     /** 大师模式代号，见 ZoomValues.m("professional")。 */
     private static final String PRO_MODE = "professional";
-    /** vl.f ：把偏好里的「默认广角焦段」解析成 vl.g。 */
-    private static final String ZOOM_FOCAL = "vl.f";
+    /** yl.f ：把偏好里的「默认广角焦段」解析成 yl.g。 */
+    private static final String ZOOM_FOCAL = "yl.f";
     /** 哈苏超清里长焦那格实际落在 3.0（轮盘上显示成 2.7）。 */
     private static final float TELE_LABEL = 3.0f;
     /** 0.875 那一档显示成 0.9（四舍五入到一位小数，Zeku 第七十九轮要求）。 */
     private static final String WIDE_LABEL = "0.9";
     private static boolean loggedLabel;
     private static boolean loggedUnitLabel;
-    /** 点档上限，e2.i 里 P >= 6 就丢弃。 */
+    /** 点档上限：d2.i 里的计数到 6 就丢弃。 */
     private static final int MAX_POINTS = 6;
     private static final String EXTRA_BASE = "wide21.basePoint";
     private static final String STOP = "0.875(21)";
@@ -126,19 +126,23 @@ public final class Wide21Stop {
     private static final String HP_WIDE_STOP = "1.75(42)";
     private static final String HP_TELE_STOP = "5.4(130)";
     private static final String CONFIG = "com.oplus.camera.configure.CameraConfig";
-    /** 档位文字的格式化器：yl.i.a(F, String, Z) -> String。 */
-    private static final String ZOOM_TEXT = "yl.i";
+    /** 档位文字的格式化器：bm.h.a(F, String, Z) -> String。 */
+    private static final String ZOOM_TEXT = "bm.h";
     /**
-     * 档位文字的第二个生产点：ZoomUnit（{@code vr.l0.b(F)}）用 {@code DecimalFormat("#.#")} + DOWN
+     * 档位文字的第二个生产点：ZoomUnit（{@code wr.l0.b(F)}）用 {@code DecimalFormat("#.#")} + DOWN
      * 把 0.875 截成 "0.8"。惯性变焦条、ZoomSeekBar 的静态档位、设置页的档位文字都从这里出，
-     * 所以只在 yl.i 那一层改文字会漏掉普通照片 / 风光 / 视频这几个模式。
+     * 所以只在 bm.h 那一层改文字会漏掉普通照片 / 风光 / 视频这几个模式。
      */
-    private static final String ZOOM_UNIT = "vr.l0";
-    /** 轮盘档位文字的格式化方法：ZoomSeekBar.e6(F) 经 yl.i.a(比例, 单位, ...) 出字符串。 */
+    private static final String ZOOM_UNIT = "wr.l0";
+    /**
+     * 轮盘档位文字的格式化方法：ZoomSeekBar.e6(F) 经 {@code bm.h.a(比例, 单位, ...)} 出字符串。
+     * <p>7.006.424 的 ZoomSeekBar 里 {@code e6} 已经是 long 字段（不是方法），这个钩子在新包上
+     * 命中不了；只影响「当前档胶囊」那一处文字，待重新映射。
+     */
     private static final String ZOOM_BAR = "com.oplus.camera.feature.zoom.view.ZoomSeekBar";
-    /** 变焦 presenter（第七十三轮定位：e2.i/e2.j = addClickPoints/addZoomPoints）。 */
-    private static final String ZOOM_UI = "com.oplus.camera.feature.zoom.ui.e2";
-    /** 「比例→焦距」标签表：yl.g.l 在 SAT 模式下读这一份。 */
+    /** 变焦 presenter（第七十三轮定位：d2.i/d2.j = addClickPoints/addZoomPoints）。 */
+    private static final String ZOOM_UI = "com.oplus.camera.feature.zoom.ui.d2";
+    /** 「比例→焦距」标签表：bm.f.l 在 SAT 模式下读这一份。 */
     private static final String ALL_STOPS = "com.oplus.available.sat.all.zoomvalues";
     /** 「默认广角焦段」的候选表：0.875(21) 放最前面。 */
     private static final String WIDE_STOPS = "com.oplus.available.wide.zoomvalues";
@@ -176,12 +180,12 @@ public final class Wide21Stop {
     private static boolean loggedMenu;
     private static boolean loggedDefaultStop;
     private static boolean loggedBackOne;
-    /** 我们自己补调 e2.i(1.0) 时置位，免得再被 1.0->0.875 规则吃掉。 */
+    /** 我们自己补调 d2.i(1.0) 时置位，免得再被 1.0->0.875 规则吃掉。 */
     private static final ThreadLocal<Boolean> PASSTHROUGH = new ThreadLocal<Boolean>() {
         @Override protected Boolean initialValue() { return Boolean.FALSE; }
     };
     private static Object stopValue;
-    /** 最近一次 {@code vl.f.e(mode)} 拿到的模式名（小写），给「按模式微调档位」用。 */
+    /** 最近一次 {@code yl.f.e(mode)} 拿到的模式名（小写），给「按模式微调档位」用。 */
     private static volatile String lastMode = "";
     private Wide21Stop() {}
 
@@ -195,11 +199,11 @@ public final class Wide21Stop {
         return highPixel();
     }
 
-    /** 最近一次建轮盘档位的 presenter（e2）；给 Wide21HiRes 读「当前倍率」用。 */
+    /** 最近一次建轮盘档位的 presenter（d2）；给 Wide21HiRes 读「当前倍率」用。 */
     private static volatile Object presenter;
 
     /**
-     * 用户最近一次「点档」请求的比例（{@code e2.r0(F)} 的入参）。第七十八轮实测：轮盘视图的
+     * 用户最近一次「点档」请求的比例（{@code d2.s0(F)} 的入参）。第七十八轮实测：轮盘视图的
      * getCurrentZoom() 在拍照请求构建那一刻并不可靠（点 0.6 后仍读到 1.0），会误把超广角照片
      * 也写成 21mm；点档本身带的目标比例才是准的，所以改成记这一路。
      */
@@ -208,22 +212,22 @@ public final class Wide21Stop {
     private static volatile String lastPoints = "";
 
     /**
-     * 相机此刻的倍率。轮盘的当前倍率只有 seekbar 视图知道（{@code view.f.getCurrentZoom()}），
-     * 读不到就退回 {@code wl.i0.f2()}，再不行就当 1.0。
+     * 相机此刻的倍率。轮盘的当前倍率只有 seekbar 视图知道（{@code view.g.getCurrentZoom()}，
+     * view.g = ZoomSeekBar 的子类），读不到就退回 {@code zl.g0.l2()}，再不行就当 1.0。
      */
     static float currentZoom() {
         Object p = presenter;
         if (p != null) {
             try {
-                Object view = XposedHelpers.getObjectField(p, "V");
+                Object view = XposedHelpers.getObjectField(p, "Z");
                 Object value = XposedHelpers.callMethod(view, "getCurrentZoom");
                 if (value instanceof Number) return ((Number) value).floatValue();
             } catch (Throwable ignored) {
                 // fall through
             }
             try {
-                Object model = XposedHelpers.getObjectField(p, "D0");
-                Object value = XposedHelpers.callMethod(model, "f2");
+                Object model = XposedHelpers.getObjectField(p, "H0");
+                Object value = XposedHelpers.callMethod(model, "l2");
                 if (value instanceof Number) return ((Number) value).floatValue();
             } catch (Throwable ignored) {
                 // fall through
@@ -385,6 +389,7 @@ public final class Wide21Stop {
     }
 
     public static void installCamera(ClassLoader classLoader) {
+        Log.guard(TAG, "photo focal lengths", () -> PhotoFocalLengths.install(classLoader));
         Log.guard(TAG, "zoom points", () -> installPointHooks(classLoader));
         Log.guard(TAG, "stop labels", () -> installStopListHook(classLoader));
         Log.guard(TAG, "default wide stop", () -> installDefaultStopHook(classLoader));
@@ -406,7 +411,7 @@ public final class Wide21Stop {
      * 纯粹改文字，不动任何请求，所以不会把相机打回 1x。
      */
     private static void installLabelHook(ClassLoader classLoader) {
-        // 轮盘上的静态档位（0.6 / 1 / 3）走的是格式化器本体 yl.i.a(比例, 单位, 是否)，
+        // 轮盘上的静态档位（0.6 / 1 / 3）走的是格式化器本体 bm.h.a(比例, 单位, 是否)，
         // 只钩 ZoomSeekBar.e6 只能改到「当前档胶囊」。
         Class<?> format = XposedHelpers.findClass(ZOOM_TEXT, classLoader);
         for (Method method : format.getDeclaredMethods()) {
@@ -443,7 +448,7 @@ public final class Wide21Stop {
         }
         Class<?> bar = XposedHelpers.findClass(ZOOM_BAR, classLoader);
         for (Method method : bar.getDeclaredMethods()) {
-            if (!"e6".equals(method.getName())) continue;
+            if (!"b6".equals(method.getName())) continue;
             Class<?>[] params = method.getParameterTypes();
             if (params.length != 1 || params[0] != float.class) continue;
             XposedBridge.hookMethod(method, new XC_MethodHook() {
@@ -477,9 +482,9 @@ public final class Wide21Stop {
     }
 
     /**
-     * 档位文字的第二个生产点：{@code ZoomUnit}（{@code vr.l0.b(F)}）与 {@code yl.i.c(F)} 都用
+     * 档位文字的第二个生产点：{@code ZoomUnit}（{@code wr.l0.b(F)}）与 {@code bm.h.c(F)} 都用
      * {@code DecimalFormat("#.#")} + {@code RoundingMode.DOWN} 把 0.875 截成 "0.8"。
-     * 惯性变焦条 / 快捷焦段栏 / 设置页的档位文字有一部分直接走这条，绕过 {@code yl.i.a}，
+     * 惯性变焦条 / 快捷焦段栏 / 设置页的档位文字有一部分直接走这条，绕过 {@code bm.h.a}，
      * 所以单独在这一层补一次：只把 0.875 的显示改成 0.9，返回值本身不参与变焦计算。
      */
     private static void installUnitLabelHook(ClassLoader classLoader) {
@@ -532,14 +537,17 @@ public final class Wide21Stop {
     /**
      * 轮盘上静态档位（0.6 / 1 / 3）的文字并不是上面那两个格式化器出的，最后是以 String
      * 交给 Canvas 绘制方法画出来的，所以在这一层按「整串相等」替换。只改文字，不改数值。
+     *
+     * <p>7.006.424：I6->W6、V8->Z8、s8->D8、na->ta、ua->Ea、n7->o7、p7->D7（prototype 与
+     * strings 一一对应；旧的 e6 在 424 是 long 字段，文字方法换成了 b6，另见 installLabelHook）。
      */
     private static void installDrawLabelHook(Class<?> bar) {
         int hooked = 0;
         for (Method method : bar.getDeclaredMethods()) {
             String name = method.getName();
-            if (!"I6".equals(name) && !"V8".equals(name) && !"s8".equals(name)
-                && !"na".equals(name) && !"ua".equals(name)
-                && !"n7".equals(name) && !"p7".equals(name)) continue;
+            if (!"W6".equals(name) && !"Z8".equals(name) && !"D8".equals(name)
+                && !"ta".equals(name) && !"Ea".equals(name)
+                && !"o7".equals(name) && !"D7".equals(name)) continue;
             boolean hasCanvas = false;
             for (Class<?> type : method.getParameterTypes()) {
                 if ("android.graphics.Canvas".equals(type.getName())) hasCanvas = true;
@@ -590,10 +598,10 @@ public final class Wide21Stop {
     }
 
     /**
-     * 第十轮（真机探针链）：会话回调里 {@code wl.i0.R3(1.0)} 把 50MP 的倍率写回 1.0，随后
-     * {@code e2.k()} 按「当前可用倍率区间」（此刻是 1.0~1.0）把轮盘的 {@code e2.i} 夹成 1.0，
-     * {@code G3} 再拿这个 1.0 去 {@code r0}，选中圈于是弹回 0.9。这里只补一处：夹取之后，
-     * 如果模式确实是 50MP、用户刚点的是 2×、而且模型倍率（{@code vl.f.h}）真的是 2.0，
+     * 第十轮（真机探针链）：会话回调里 {@code zl.g0.R3(1.0)} 把 50MP 的倍率写回 1.0，随后
+     * {@code d2.k()} 按「当前可用倍率区间」（此刻是 1.0~1.0）把轮盘的 {@code d2.i} 夹成 1.0，
+     * {@code G3}（未映射，历史方法名）再拿这个 1.0 去 {@code d2.s0}，选中圈于是弹回 0.9。这里只补一处：夹取之后，
+     * 如果模式确实是 50MP、用户刚点的是 2×、而且模型倍率（{@code yl.f.h}）真的是 2.0，
      * 就把显示倍率还回 2.0。不碰任何请求、不碰其他档位。
      */
     private static void installHighPixelWheelSync(ClassLoader loader) {
@@ -628,22 +636,22 @@ public final class Wide21Stop {
 
     /**
      * XPAN 的倍率上限被相机自己定在长焦原生 3.0（探针实测：进模式时
-     * {@code e2.G(min=0.6, max=3.0, cur=1.0)}；点 6× 后 {@code r0(6.0)} 只闪一下，max 3.0 把
+     * {@code d2.H(min=0.6, max=3.0, cur=1.0)}；点 6× 后 {@code s0(6.0)} 只闪一下，max 3.0 把
      * cur 夹回去并自动回点 3.0，成片仍是 65mm）。原厂点档表也没有 6.0 这一格。
      *
      * <p>这里只抬上限、不动别的：把交给轮盘的 max 改成 6.0，轮盘就能停在 6×，
-     * 6.0 走原厂 {@code e2.r0} → {@code wl.i0} 的数码变焦（成片 144mm、数字倍率约 2.2）。
+     * 6.0 走原厂 {@code d2.s0} → {@code zl.g0} 的数码变焦（成片 144mm、数字倍率约 2.2）。
      * 两个入口都要改：
      * <ul>
-     *   <li>{@code e2.G(min, max, cur, rect, cap, z)}：进模式/重建轮盘时的整表；</li>
-     *   <li>{@code e2.d0(cur, min, max)}：缩放过程中的增量更新。</li>
+     *   <li>{@code d2.H(min, max, cur, rect, cap, z)}：进模式/重建轮盘时的整表；</li>
+     *   <li>{@code d2.e0(cur, min, max)}：缩放过程中的增量更新。</li>
      * </ul>
      * 只在 XPAN 且「开启长焦满画幅」打开时生效，哈苏超清与其他模式完全不受影响。
      */
     private static void installXpanRangeHook(ClassLoader loader) {
         Class<?> type = XposedHelpers.findClass(ZOOM_UI, loader);
         for (Method method : type.getDeclaredMethods()) {
-            if (!"G".equals(method.getName()) || method.getParameterTypes().length != 6) continue;
+            if (!"H".equals(method.getName()) || method.getParameterTypes().length != 6) continue;
             XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!(param.args[1] instanceof Float)) return;
@@ -658,7 +666,7 @@ public final class Wide21Stop {
             });
             break;
         }
-        XposedHelpers.findAndHookMethod(type, "d0", float.class, float.class, float.class,
+        XposedHelpers.findAndHookMethod(type, "e0", float.class, float.class, float.class,
             new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!(param.args[2] instanceof Float)) return;
@@ -675,7 +683,7 @@ public final class Wide21Stop {
 
     /**
      * 哈苏超清的倍率上限：不抬高的话，点档表里就算有 5.4，seekbar 也画不出来
-     * （XPAN 的 6× 当初就是同一处 {@code e2.G(...)} 的 max 参数，见 {@link #installXpanRangeHook}）。
+     * （XPAN 的 6× 当初就是同一处 {@code d2.H(...)} 的 max 参数，见 {@link #installXpanRangeHook}）。
      * 只有「哈苏超清 + 焦段拓展」时抬到 6.0，关掉拓展立刻回到 3.0，轮盘也就回到三档。
      */
     private static boolean hpRange() {
@@ -685,7 +693,7 @@ public final class Wide21Stop {
     private static void installHpRangeHook(ClassLoader loader) {
         Class<?> type = XposedHelpers.findClass(ZOOM_UI, loader);
         for (Method method : type.getDeclaredMethods()) {
-            if (!"G".equals(method.getName()) || method.getParameterTypes().length != 6) continue;
+            if (!"H".equals(method.getName()) || method.getParameterTypes().length != 6) continue;
             XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!(param.args[1] instanceof Float)) return;
@@ -700,7 +708,7 @@ public final class Wide21Stop {
             });
             break;
         }
-        XposedHelpers.findAndHookMethod(type, "d0", float.class, float.class, float.class,
+        XposedHelpers.findAndHookMethod(type, "e0", float.class, float.class, float.class,
             new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!(param.args[2] instanceof Float)) return;
@@ -710,9 +718,9 @@ public final class Wide21Stop {
             });
     }
 
-    /** 2× 在 50MP 里的两个已知回写点：{@code vl.f.g(2.0)} 的换算结果、buildSession 的 {@code U1()}。 */
+    /** 2× 在 50MP 里的两个已知回写点：{@code yl.f.g(2.0)} 的换算结果、buildSession 的 {@code a2()}。 */
     private static void installTwoXRestore(ClassLoader loader) {
-        XposedHelpers.findAndHookMethod("vl.f", loader, "g", float.class, new XC_MethodHook() {
+        XposedHelpers.findAndHookMethod("yl.f", loader, "g", float.class, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (!twoXTap() || !isHighPixel50Mp(loader)) return;
                 if (!Float.valueOf(2f).equals(p.args[0])) return;
@@ -720,7 +728,7 @@ public final class Wide21Stop {
                 p.setResult(2f);
             }
         });
-        XposedHelpers.findAndHookMethod("wl.i0", loader, "U1", new XC_MethodHook() {
+        XposedHelpers.findAndHookMethod("zl.g0", loader, "a2", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (!twoXTap() || !isHighPixel50Mp(loader)) return;
                 if (!Float.valueOf(1f).equals(p.getResult())) return;
@@ -737,8 +745,8 @@ public final class Wide21Stop {
     /**
      * 主摄那颗 1.7× 档（1.75）是否生效：哈苏超清 + 焦段拓展，或实验 marker {@code hp_qbc_zoom}。
      *
-     * <p>它和 2× 一样走「回写」那条链路：相机在 50MP 里把 {@code vl.f.g(1.75)} 换算成 1.0、
-     * {@code wl.i0.U1()} 也回 1.0，模块再把它们顶回 1.75，轮盘才停得住。
+     * <p>它和 2× 一样走「回写」那条链路：相机在 50MP 里把 {@code yl.f.g(1.75)} 换算成 1.0、
+     * {@code zl.g0.a2()} 也回 1.0，模块再把它们顶回 1.75，轮盘才停得住。
      */
     /**
      * 1.7×（请求 1.75）默认**关闭**。
@@ -759,15 +767,15 @@ public final class Wide21Stop {
     }
 
     /**
-     * 哈苏超清 50MP 里相机只认每颗镜头的原生档：{@code vl.f.g(5.4)} 会换算成 1.0、
-     * {@code wl.i0.U1()} 也回 1.0，轮盘于是弹回 1×。这里按「哪一档」把它们顶回去：
+     * 哈苏超清 50MP 里相机只认每颗镜头的原生档：{@code yl.f.g(5.4)} 会换算成 1.0、
+     * {@code zl.g0.a2()} 也回 1.0，轮盘于是弹回 1×。这里按「哪一档」把它们顶回去：
      * <ul>
      *   <li>5.4 → 长焦相对倍率 5.4 / 3.0 = 1.8（APS 按长焦 72mm 基准裁，成片 130mm）；</li>
      *   <li>1.7× 档（原生 2.0）不在这里改写，请求保持 2.0，焦距由 HAL 表算 42mm。</li>
      * </ul>
      */
     private static void installQbcZoomRestore(ClassLoader loader) {
-        XposedHelpers.findAndHookMethod("vl.f", loader, "g", float.class, new XC_MethodHook() {
+        XposedHelpers.findAndHookMethod("yl.f", loader, "g", float.class, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (!isHighPixel50Mp(loader)) return;
                 if (!(p.args[0] instanceof Float)) return;
@@ -790,18 +798,18 @@ public final class Wide21Stop {
                 Object out = p.getResult();
                 if (out instanceof Float && (Float) out == ratio) return;
                 p.setResult(ratio);
-                Log.i(TAG, "hp extra: vl.f.g " + arg + " -> " + ratio + " (was " + out + ")");
+                Log.i(TAG, "hp extra: yl.f.g " + arg + " -> " + ratio + " (was " + out + ")");
             }
         });
         /*
-         * 会话回写（wl.i0.U1）故意**不改**：真机实测把 U1 顶成 1.75 / 5.4 会让相机多登记一格，
-         * 轮盘上就出现两个「1.7」或两个「5.4」。原生值留着，只在请求换算（vl.f.g）这一层换成
+         * 会话回写（zl.g0.a2）故意**不改**：真机实测把 a2 顶成 1.75 / 5.4 会让相机多登记一格，
+         * 轮盘上就出现两个「1.7」或两个「5.4」。原生值留着，只在请求换算（yl.f.g）这一层换成
          * 相对倍率，圆圈和选中圈都由原厂那一格负责。
          */
     }
 
     /**
-     * 轮盘点档列表的「最后一道」快照。哈苏超清这一排是 {@code e2.i} 逐档累出来的：
+     * 轮盘点档列表的「最后一道」快照。哈苏超清这一排是 {@code d2.i} 逐档累出来的：
      * 哪一档没进去、或者超过 6 个被相机丢掉，只能看最终列表。列表一变就记一行，
      * 只在哈苏超清 + 焦段拓展下记录。
      */
@@ -835,14 +843,14 @@ public final class Wide21Stop {
 
     private static boolean calledFrom(String method) {
         for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
-            if (frame.getClassName().equals("wl.i0") && frame.getMethodName().equals(method)) return true;
+            if (frame.getClassName().equals("zl.g0") && frame.getMethodName().equals(method)) return true;
         }
         return false;
     }
 
     private static float modelRatio(Object presenter) {
         try {
-            Object model = XposedHelpers.getObjectField(presenter, "D0");
+            Object model = XposedHelpers.getObjectField(presenter, "H0");
             Object state = XposedHelpers.getObjectField(model, "i");
             return XposedHelpers.getFloatField(state, "h");
         } catch (Throwable ignored) {
@@ -850,11 +858,11 @@ public final class Wide21Stop {
         }
     }
 
-    /** 记录用户点档的目标比例（{@code e2.r0(F)}），供 Wide21HiRes 判断这次拍照要不要关裁切。 */
+    /** 记录用户点档的目标比例（{@code d2.s0(F)}），供 Wide21HiRes 判断这次拍照要不要关裁切。 */
     private static void installTapHook(ClassLoader classLoader) {
         Class<?> type = XposedHelpers.findClass(ZOOM_UI, classLoader);
         for (Method method : type.getDeclaredMethods()) {
-            if (!"r0".equals(method.getName())) continue;
+            if (!"s0".equals(method.getName())) continue;
             Class<?>[] params = method.getParameterTypes();
             if (params.length != 1 || params[0] != float.class) continue;
             XposedBridge.hookMethod(method, new XC_MethodHook() {
@@ -862,7 +870,7 @@ public final class Wide21Stop {
                     float tap = (Float) param.args[0];
                     // 这里**不能**把 6.0 改写成 5.4：轮盘用这个值去找当前停在哪个圈，
                     // 5.4 不是相机登记过的档，会就近吸附到 2.7 那一格（真机现象）。
-                    // 5.4 / 1.7 的换算只放在拍照请求那一层（vl.f.g）。
+                    // 5.4 / 1.7 的换算只放在拍照请求那一层（yl.f.g）。
                     lastTap = tap;
                     if (QBC_ZOOM_MARKER.exists() || hpExtra()) {
                         Log.i(TAG, "tap zoom " + lastTap);
@@ -892,6 +900,7 @@ public final class Wide21Stop {
                     boolean fullFrame = active();
                     if (clickPoints && fullFrame) presenter = param.thisObject;
                     if (PASSTHROUGH.get()) return;
+                    if (PhotoFocalLengths.handles(param.thisObject)) return;
                     float value = (Float) param.args[0];
 
                     // 「焦段拓展」关掉时，把相机登记进 50MP 点档表的 6× 收回去（2× 在 after 里不再补），
@@ -944,7 +953,7 @@ public final class Wide21Stop {
                             param.setResult(null);
                             if (!loggedTele) {
                                 loggedTele = true;
-                                Log.i(TAG, "e2 " + param.method.getName() + " " + value
+                                Log.i(TAG, "d2 " + param.method.getName() + " " + value
                                     + " skipped (" + lastMode + ")");
                             }
                             return;
@@ -972,22 +981,22 @@ public final class Wide21Stop {
                         param.setObjectExtra(EXTRA_BASE, Boolean.TRUE);
                         if (!loggedPoint) {
                             loggedPoint = true;
-                            Log.i(TAG, "e2 " + param.method.getName() + " 1.0 -> " + RATIO);
+                            Log.i(TAG, "d2 " + param.method.getName() + " 1.0 -> " + RATIO);
                         }
                     } else if (clickPoints && wideOn() && Math.abs(value - UNUSED_SLOT) <= 1e-4f) {
                         // 10x 那一格从来不显示，回收给 1x，让 0.875 单独占一格。
-                        // 只动点档 i()：j() 灌的是全量刻度 e2.c（本来就排好序），别去搅它。
+                        // 只动点档 i()：j() 灌的是全量刻度 d2.c（本来就排好序），别去搅它。
                         param.args[0] = ONE;
                         if (!loggedSlot) {
                             loggedSlot = true;
-                            Log.i(TAG, "e2 " + param.method.getName() + " 10.0 -> 1.0 (recycled slot)");
+                            Log.i(TAG, "d2 " + param.method.getName() + " 10.0 -> 1.0 (recycled slot)");
                         }
                     } else if (clickPoints && teleOn() && Math.abs(value - TELE_SLOT) <= 1e-4f) {
                         // 6x 换成 2.7x：HAL 一过 2.7 就切长焦，点它就是长焦原生、不再裁。
                         param.args[0] = TELE_RATIO;
                         if (!loggedTele) {
                             loggedTele = true;
-                            Log.i(TAG, "e2 " + param.method.getName() + " 6.0 -> " + TELE_RATIO
+                            Log.i(TAG, "d2 " + param.method.getName() + " 6.0 -> " + TELE_RATIO
                                 + " (tele native)");
                         }
                     }
@@ -1007,7 +1016,6 @@ public final class Wide21Stop {
                         addBackOne(param.thisObject);
                     }
                     if (addTwo) addHighPixelTwo(param.thisObject);
-                    // 相机按插入顺序 put 进去：0.6,0.875,2,3,2.7,1.0。排成升序才好摆在轮盘上。
                     sortClickPoints(param.thisObject);
                     logClickPoints(param.thisObject);
                 }
@@ -1075,7 +1083,7 @@ public final class Wide21Stop {
 
     /**
      * 1x 那格被换成 0.875 后，若这个模式没有 10x 废格子可回收（大师模式就是这样），
-     * 点档就会少一个 1x。这里在原调用之后补一次 {@code e2.i(1.0f)}，把 1x 加回列表。
+     * 点档就会少一个 1x。这里在原调用之后补一次 {@code d2.i(1.0f)}，把 1x 加回列表。
      */
     @SuppressWarnings("rawtypes")
     private static void addBackOne(Object presenter) {
@@ -1107,10 +1115,10 @@ public final class Wide21Stop {
     }
 
     /**
-     * XPAN 的原厂点档表只有 0.6 / 1 / 2 / 3（探针实测：{@code e2.i} 依次收到
-     * 0.6/1.0/2.0/3.0，{@code e2.j} 也只有 0.6/1.0/2.0/3.0/1.16/1.45），没有 6.0，
+     * XPAN 的原厂点档表只有 0.6 / 1 / 2 / 3（探针实测：{@code d2.i} 依次收到
+     * 0.6/1.0/2.0/3.0，{@code d2.j} 也只有 0.6/1.0/2.0/3.0/1.16/1.45），没有 6.0，
      * 所以光放开 {@code UNUSED_SLOT} 的过滤不会冒出 6×。这里按原厂自己的登记方式
-     * （{@code e2.j} 全量刻度 + {@code e2.i} 点档）补一格长焦数码 6.0：
+     * （{@code d2.j} 全量刻度 + {@code d2.i} 点档）补一格长焦数码 6.0：
      * 6x 属于长焦，沿用「开启长焦满画幅」开关；只补一次，列表已有 6.0 或满了就不动。
      */
     private static void addXpanSix(Object presenter) {
@@ -1149,9 +1157,11 @@ public final class Wide21Stop {
 
     private static boolean isHighPixel50Mp(ClassLoader loader) {
         try {
-            // 原厂高像素模式用 q9.e.Q 的 on/off 状态选择 200MP 变焦配置。
+            // 原厂高像素模式用 u9.e.Q（pref_camera_200m）的 on/off 状态选择 200MP 变焦配置。
+            // 7.006.424：q9.e -> u9.e，字段 Q 未改名（同一个 "pref_camera_200m" DataKey）。
+            // 找不到就落进 catch 返回 false，即「不是 50MP」，不会抛异常。
             Class<?> managerClass = XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader);
-            Class<?> keyClass = XposedHelpers.findClass("q9.e", loader);
+            Class<?> keyClass = XposedHelpers.findClass("u9.e", loader);
             Object manager = XposedHelpers.callStaticMethod(managerClass, "getInstance");
             Object key = XposedHelpers.getStaticObjectField(keyClass, "Q");
             return "off".equals(XposedHelpers.callMethod(manager, "b", key, "off"));
@@ -1211,7 +1221,7 @@ public final class Wide21Stop {
     }
 
     /**
-     * e2.b 是轮盘那几个圈的数据（ArrayList&lt;Float&gt;）。相机按插入顺序装进去
+     * d2.b 是轮盘那几个圈的数据（ArrayList&lt;Float&gt;）。相机按插入顺序装进去
      * （0.6 / 0.875 / 2 / 3 / 2.7 / 回收槽），这里排成升序，轮盘上才是 0.6→0.8→1→2→2.7→3。
      */
     @SuppressWarnings("rawtypes")
@@ -1242,7 +1252,7 @@ public final class Wide21Stop {
     /**
      * 往「比例 → 焦距」表里补我们自己的两档：{@code 0.875(21)} 与 {@code 2.7(65)}。
      *
-     * <p>这张表只决定标签文字（轮盘的档位来自 {@code e2.i/j} 的点档列表），补进去才有点档时
+     * <p>这张表只决定标签文字（轮盘的档位来自 {@code d2.i/j} 的点档列表），补进去才有点档时
      * 那一下「21mm / 65mm」的显示；2.7 缺项时相机会把整串文字清空，表现成「2.7X 消失」。
      */
     private static void installStopListHook(ClassLoader classLoader) {

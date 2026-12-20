@@ -5,23 +5,15 @@ import android.widget.Toast
 import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.OverscrollEffect
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import top.yukonga.miuix.kmp.utils.overScrollVertical
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,74 +22,103 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import com.itos.coui.layout.CouiPageDefaults
+import com.itos.coui.theme.CouiColor
+import com.itos.coui.theme.CouiTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import local.jiege.settings.DiagnosticsContract
 import local.jiege.settings.ModuleSettings
-import local.jiege.settings.MasterFilterContract
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private const val CAMERA_PACKAGE = "com.oplus.camera"
+private val DIAGNOSTIC_PLACEHOLDERS = listOf("LSPosed", "KSU 模块", "相机注入", "相册注入")
 
-/** The 主页 tab: injection state with restarts, the log page, development verification, device/version facts. */
-internal fun LazyListScope.homeItems(cardModifier: Modifier, state: InjectionHolder, onOpenLog: () -> Unit) {
-    item(key = "status") {
-        val version = rememberVersionName(LocalContext.current.packageName)
-        StatusCard(version = version, status = state.value?.summary ?: "正在检查", health = state.value?.health,
-            modifier = Modifier.padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 12.dp))
-    }
-    item(key = "injection") {
-        InjectionCard(state, cardModifier)
-    }
-    item(key = "log") {
-        Card(modifier = cardModifier) {
-            BasicComponent(
-                title = "日志",
-                summary = "记录与导出，反馈问题时附上",
-                endActions = { Icon(imageVector = MiuixIcons.Basic.ArrowRight, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary) },
-                onClick = onOpenLog,
+/**
+ * The 状态 tab: the status banner, the live diagnostics and the version/device facts, laid out
+ * exactly like the reference OmniCam Opus app. The distribution-only 校验/授权 slot is left out.
+ */
+@Composable
+internal fun HomeTab(
+    contentPadding: PaddingValues,
+    overscrollEffect: OverscrollEffect,
+    listState: LazyListState,
+    onOpenLog: () -> Unit,
+) {
+    val context = LocalContext.current
+    val state = rememberInjectionState()
+    val moduleVersion = rememberVersionName(context.packageName)
+    // "Hydrogen 1.3.0-M48-pop-switch" -> "1.3.0-M48-pop-switch": the brand is already on the banner.
+    val moduleVersionShort = moduleVersion.substringAfter(' ', moduleVersion)
+    val cameraVersion = rememberVersionName(CAMERA_PACKAGE)
+    val galleryVersion = rememberVersionName(DiagnosticsContract.GALLERY_PACKAGE)
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        overscrollEffect = overscrollEffect,
+    ) {
+        item(key = "status_banner") {
+            StatusBannerCard(
+                version = moduleVersion,
+                state = state,
+                onOpenEasterEgg = {},
+                modifier = Modifier
+                    .padding(horizontal = CouiPageDefaults.horizontalMargin)
+                    .padding(top = 12.dp)
+                    .fillMaxWidth(),
             )
         }
-    }
-    item(key = "verification") {
-        SmallTitle(text = "校验")
-        Card(modifier = cardModifier) {
-            BasicComponent(title = "验证完成", summary = "开发模式 · 全部功能可用")
-        }
-    }
-    item(key = "info") {
-        val moduleVersion = rememberVersionName(LocalContext.current.packageName)
-        val cameraVersion = rememberVersionName(CAMERA_PACKAGE)
-        Card(modifier = cardModifier) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp).padding(top = 16.dp, bottom = 4.dp)) {
-                InfoRow(icon = InfoModuleIcon, title = "模块版本", content = moduleVersion)
-                InfoRow(icon = CameraIcon, title = "相机版本", content = cameraVersion)
-                InfoRow(icon = PhoneIcon, title = "设备", content = "${Build.MANUFACTURER} ${Build.MODEL}")
+        item(key = "diagnostics") {
+            val checks = state.value?.checks
+            val red = if (CouiTheme.isDark) CouiColor.Night.RED else CouiColor.Day.RED
+            UiGroup(title = "运行诊断") {
+                if (checks == null) {
+                    DIAGNOSTIC_PLACEHOLDERS.forEachIndexed { idx, title ->
+                        UiInfoRow(
+                            title = title,
+                            summary = "正在读取运行状态",
+                            value = "检查中",
+                        )
+                        if (idx < DIAGNOSTIC_PLACEHOLDERS.lastIndex) UiDivider()
+                    }
+                } else {
+                    checks.forEachIndexed { idx, check ->
+                        UiInfoRow(
+                            title = check.title,
+                            summary = check.detail,
+                            summaryColor = if (check.ok) CouiTheme.colorScheme.onSurfaceVariant else red,
+                            value = if (check.ok) "正常" else "异常",
+                            valueColor = if (check.ok) CouiTheme.colorScheme.onSurfaceVariant else red,
+                        )
+                        if (idx < checks.lastIndex) UiDivider()
+                    }
+                }
+                UiDivider()
+                CouiNavRow(
+                    title = "日志与调试",
+                    summary = "系统日志、诊断包导出与帧转储",
+                    onClick = onOpenLog,
+                )
             }
+        }
+        item(key = "device_info") {
+            UiGroup(title = "版本与设备") {
+                UiInfoRow(icon = InfoModuleIcon, title = "模块版本", value = moduleVersionShort)
+                UiDivider()
+                UiInfoRow(icon = CameraIcon, title = "相机版本", value = cameraVersion)
+                UiDivider()
+                UiInfoRow(icon = GalleryIcon, title = "相册版本", value = galleryVersion)
+                UiDivider()
+                UiInfoRow(icon = PhoneIcon, title = "设备型号", value = "${Build.MANUFACTURER} ${Build.MODEL}")
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -114,44 +135,6 @@ private fun rememberVersionName(packageName: String): String {
     }
 }
 
-@Composable
-private fun StatusCard(version: String, status: String, health: Health?, modifier: Modifier) {
-    val dark = isSystemInDarkTheme()
-    val (accent, background) = when (health) {
-        Health.OK -> if (dark) Color(0xFF4CAF68) to Color(0xFF16301E) else Color(0xFF34A853) to Color(0xFFDDF3E2)
-        Health.FAILED -> if (dark) Color(0xFFE0605A) to Color(0xFF3A1817) else Color(0xFFE5483F) to Color(0xFFFDE2E0)
-        else -> if (dark) Color(0xFFE08A3C) to Color(0xFF3A2614) else Color(0xFFF28C28) to Color(0xFFFFEBD9)
-    }
-    Card(
-        modifier = modifier,
-        colors = CardDefaults.defaultColors(color = background),
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().height(124.dp)) {
-            Box(modifier = Modifier.fillMaxSize().offset(24.dp, 28.dp), contentAlignment = Alignment.BottomEnd) {
-                Icon(imageVector = CameraIcon, contentDescription = null, tint = accent.copy(alpha = 0.55f), modifier = Modifier.size(116.dp))
-            }
-            Column(modifier = Modifier.padding(16.dp, 14.dp)) {
-                Text(text = "OmniCam Hydrogen", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Text(text = version, fontSize = 15.sp, modifier = Modifier.padding(top = 1.dp))
-            }
-            Box(modifier = Modifier.fillMaxSize().padding(16.dp, 12.dp), contentAlignment = Alignment.BottomStart) {
-                Text(text = status, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-    }
-}
-
-@Composable
-private fun InfoRow(icon: ImageVector, title: String, content: String) {
-    Row(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(imageVector = icon, contentDescription = null, tint = MiuixTheme.colorScheme.onSurface, modifier = Modifier.padding(end = 12.dp).size(24.dp))
-        Column {
-            Text(text = title, fontSize = MiuixTheme.textStyles.headline1.fontSize, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
-            Text(text = content, fontSize = MiuixTheme.textStyles.body2.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(top = 2.dp))
-        }
-    }
-}
-
 /** The injection state, read again whenever the app comes back to the front and after a restart. */
 internal class InjectionHolder {
     var value by mutableStateOf<InjectionState?>(null)
@@ -160,10 +143,6 @@ internal class InjectionHolder {
 
 private val injectionHolder = InjectionHolder()
 
-/**
- * 主页唯一的一份注入状态。只在该页组合一次（由 SettingsScreen 传下来）：两张卡各调一次会注册
- * 两个 LaunchedEffect，同时跑两套 status.sh + 两个相机/相册 call，首页"正在检查"要等两倍。
- */
 @Composable
 internal fun rememberInjectionState(): InjectionHolder {
     val context = LocalContext.current
@@ -175,61 +154,18 @@ internal fun rememberInjectionState(): InjectionHolder {
     return injectionHolder
 }
 
-@Composable
-private fun InjectionCard(state: InjectionHolder, cardModifier: Modifier) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    SmallTitle(text = "注入状态")
-    Card(modifier = cardModifier) {
-        val checks = state.value?.checks.orEmpty()
-        if (checks.isEmpty()) BasicComponent(title = "正在检查")
-        for (check in checks) {
-            BasicComponent(
-                title = check.title,
-                summary = check.detail,
-                summaryColor = if (check.ok) BasicComponentDefaults.summaryColor() else BasicComponentDefaults.summaryColor(color = Color(0xFFE5483F)),
-                endActions = {
-                Text(
-                    text = if (check.ok) "正常" else "异常",
-                    color = if (check.ok) MiuixTheme.colorScheme.onSurfaceVariantSummary else Color(0xFFE5483F),
-                    fontSize = MiuixTheme.textStyles.body2.fontSize,
-                )
-            })
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            for ((label, packageName) in listOf("相机" to MasterFilterContract.CAMERA_PACKAGE, "相册" to DiagnosticsContract.GALLERY_PACKAGE)) {
-                TextButton(
-                    text = "重启$label",
-                    enabled = !busy,
-                    onClick = {
-                        busy = true
-                        scope.launch {
-                            val problem = withContext(Dispatchers.IO) { AppRestart.restart(context.applicationContext, packageName, label) }
-                            busy = false
-                            if (problem != null) Toast.makeText(context, problem, Toast.LENGTH_LONG).show()
-                            // The camera reports a few seconds after it starts.
-                            delay(6000)
-                            state.revision++
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
 /** The log page: the module's always-on collector, plus the export. */
 @Composable
-internal fun LogScreen(padding: PaddingValues, nestedScroll: NestedScrollConnection) {
+internal fun LogScreen(
+    contentPadding: PaddingValues,
+    overscrollEffect: OverscrollEffect,
+    listState: LazyListState,
+) {
     val context = LocalContext.current
     val store = remember(context) { SettingsStore(context) }
     val scope = rememberCoroutineScope()
-    val cardModifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)
+    val scheme = CouiTheme.colorScheme
+    val red = if (CouiTheme.isDark) CouiColor.Night.RED else CouiColor.Day.RED
     var status by remember { mutableStateOf<LogStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
     var collectorBusy by remember { mutableStateOf(false) }
@@ -252,10 +188,11 @@ internal fun LogScreen(padding: PaddingValues, nestedScroll: NestedScrollConnect
     val canChangeCollector = status?.captureEnabled != null && !collectorBusy
     var confirmClear by remember { mutableStateOf(false) }
     if (confirmClear) {
-        OverlayConfirmDialog(
+        CouiConfirmDialog(
             title = "清除日志？",
-            summary = "删除已采集的全部日志与挂载快照，删完立即重新开始采集。此操作不可恢复。",
+            message = "删除已采集的全部日志与挂载快照，删完立即重新开始采集。此操作不可恢复。",
             confirmText = "清除",
+            destructive = true,
             onConfirm = {
                 confirmClear = false
                 collectorBusy = true
@@ -270,13 +207,14 @@ internal fun LogScreen(padding: PaddingValues, nestedScroll: NestedScrollConnect
         )
     }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().overScrollVertical().nestedScroll(nestedScroll),
-        contentPadding = PaddingValues(top = padding.calculateTopPadding() + 12.dp, bottom = padding.calculateBottomPadding()),
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        overscrollEffect = overscrollEffect,
     ) {
         item(key = "capture_dumps") {
-            SmallTitle(text = "日志采集")
-            Card(modifier = cardModifier) {
-                SwitchPreference(
+            UiGroup(title = "日志采集") {
+                CouiSwitchRow(
                     title = "App 日志与转储总开关",
                     summary = when {
                         collectorBusy -> "正在应用…"
@@ -285,6 +223,7 @@ internal fun LogScreen(padding: PaddingValues, nestedScroll: NestedScrollConnect
                     },
                     checked = logOn,
                     enabled = canChangeCollector,
+                    loading = collectorBusy,
                     onCheckedChange = { requested ->
                         collectorBusy = true
                         scope.launch {
@@ -305,20 +244,20 @@ internal fun LogScreen(padding: PaddingValues, nestedScroll: NestedScrollConnect
             }
         }
         item(key = "log") {
-            SmallTitle(text = "诊断日志")
-            Card(modifier = cardModifier) {
-                BasicComponent(
+            UiGroup(title = "诊断日志") {
+                UiInfoRow(
                     title = "模块实际采集状态",
                     summary = status?.summary ?: "检查中…",
-                    summaryColor = if (status?.recording == true) BasicComponentDefaults.summaryColor()
-                    else BasicComponentDefaults.summaryColor(color = Color(0xFFE5483F)),
+                    summaryColor = if (status?.recording == true) scheme.onSurfaceVariant else red,
                 )
-                BasicComponent(
+                UiDivider()
+                CouiNavRow(
                     title = if (busy) "打包中…" else "导出日志",
                     summary = "生成一个 zip，发给作者就能定位问题",
                     onClick = { if (!busy) export.launch(LogExport.fileName()) },
                 )
-                BasicComponent(
+                UiDivider()
+                CouiNavRow(
                     title = "现在抓一份快照",
                     summary = "把当前挂载状态写进日志（切换 look 后会自动抓）",
                     enabled = canChangeCollector,
@@ -332,7 +271,8 @@ internal fun LogScreen(padding: PaddingValues, nestedScroll: NestedScrollConnect
                         }
                     },
                 )
-                BasicComponent(
+                UiDivider()
+                CouiNavRow(
                     title = "清除日志",
                     summary = "删除已采集的全部日志（不可恢复）",
                     enabled = canChangeCollector,

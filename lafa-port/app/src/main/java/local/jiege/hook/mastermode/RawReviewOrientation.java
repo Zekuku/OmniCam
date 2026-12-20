@@ -38,18 +38,21 @@ public final class RawReviewOrientation {
 
     public static void installCamera(ClassLoader loader) {
         try {
-            Class<?> data = XposedHelpers.findClass("cq.e", loader);
-            Class<?> host = XposedHelpers.findClass("eh.m", loader);
-            Class<?> task = XposedHelpers.findClass("eh.l", loader);
+            // 7.006.424 names: eq.e (RAW data), ih.i (review host), ih.g (task), zp.w0.wc
+            // (entry), pa.z.u (bitmap rotate), fh.o.r (bounds). ih.g's constructor has a boolean
+            // between the host and the bitmap.
+            Class<?> data = XposedHelpers.findClass("eq.e", loader);
+            Class<?> host = XposedHelpers.findClass("ih.i", loader);
+            Class<?> task = XposedHelpers.findClass("ih.g", loader);
             Field angle = XposedHelpers.findField(data, "i");
             Field quick = XposedHelpers.findField(data, "j");
-            Method entry = XposedHelpers.findMethodExact("xp.s0", loader, "kc", View.class, Uri.class,
+            Method entry = XposedHelpers.findMethodExact("zp.w0", loader, "wc", View.class, Uri.class,
                     String.class, Bitmap.class, int.class, int.class, data);
-            Method rotate = XposedHelpers.findMethodExact("la.y", loader, "u", Bitmap.class, int.class);
+            Method rotate = XposedHelpers.findMethodExact("pa.z", loader, "u", Bitmap.class, int.class);
             Method setClip = XposedHelpers.findMethodExact(Intent.class, "setClipData", ClipData.class);
-            Method bounds = XposedHelpers.findMethodExact("bh.s", loader, "r", Bitmap.class);
-            var show = XposedHelpers.findConstructorExact(task, host, Bitmap.class, int.class,
-                    Intent.class, Rect.class);
+            Method bounds = XposedHelpers.findMethodExact("fh.o", loader, "r", Bitmap.class);
+            var show = XposedHelpers.findConstructorExact(task, host, boolean.class, Bitmap.class,
+                    int.class, Intent.class, Rect.class);
 
             XposedBridge.hookMethod(rotate, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -95,14 +98,15 @@ public final class RawReviewOrientation {
             XposedBridge.hookMethod(show, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     Review review = currentReview.get();
-                    if (review == null || review.sensorPreview == null || param.args[1] != review.rotated
-                            || param.args[3] != review.intent) return;
+                    // 424 ctor: (host, boolean, bitmap, int, intent, rect).
+                    if (review == null || review.sensorPreview == null || param.args[2] != review.rotated
+                            || param.args[4] != review.intent) return;
                     Intent item = previewItem(review.intent);
                     if (item == null || item.getParcelableExtra(PREVIEW_BITMAP, Bitmap.class) != review.upright) {
                         return;
                     }
                     item.putExtra(PREVIEW_BITMAP, review.sensorPreview);
-                    param.args[1] = review.upright;
+                    param.args[2] = review.upright;
                 }
             });
             XposedBridge.hookMethod(entry, new XC_MethodHook() {

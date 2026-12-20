@@ -34,7 +34,7 @@ owned_mounts() {
       source = data_path($4)
       target = data_path($5)
       if (target !~ /^\/odm\/etc\/camera\// &&
-          target !~ /^\/odm\/lib64\/lib(BasicTonePhoto(X9|X10)?|AlgoInterface)\.so$/ &&
+          target !~ /^\/odm\/lib64\/lib(BasicTonePhoto(X9|X10)?|AlgoInterface|msnativefilter)\.so$/ &&
           index(target, module "/payload/") != 1) next
       if (index(source, module "/") == 1 ||
           source ~ /^\/data\/adb\/(pop|lafa_palette|lafa_stock_lmt|lafa_stock_sc)\// ||

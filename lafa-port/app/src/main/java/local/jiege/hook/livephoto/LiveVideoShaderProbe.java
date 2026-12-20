@@ -21,14 +21,14 @@ import local.jiege.hook.common.Log;
  * Probe: which GLSL programs does the live-photo video pipeline use?
  *
  * <p>第三/四十四轮 both tried to change the clip's pixels at the shader stage and got no effect, and
- * the frame that reaches the encoder is written by {@code oh.n3} (VideoEffectPipeline) through the
- * generic {@code com.oplus.camera.common.gl.x} draw helper. To change its tone curve we first have
- * to know which shader it links, so this probe records:
+ * the frame that reaches the encoder is written by {@code sh.j3} (VideoEffectPipeline) through the
+ * generic GL draw helper ({@code com.oplus.camera.common.gl.x} in 7.006.120). To change its tone
+ * curve we first have to know which shader it links, so this probe records:
  *
  * <ul>
  *   <li>every {@code glShaderSource} while the marker exists → {@code files/jiege/shaders/NN_*.glsl};
  *   <li>the program → shader mapping ({@code glAttachShader});
- *   <li>which program is bound inside {@code oh.n3.onDrawFrame} ({@code glUseProgram}), which is the
+ *   <li>which program is bound inside {@code sh.j3.onDrawFrame} ({@code glUseProgram}), which is the
  *       draw that feeds the encoder.</li>
  * </ul>
  *
@@ -95,7 +95,7 @@ public final class LiveVideoShaderProbe {
                     }
                 }
             });
-            Class<?> pipeline = XposedHelpers.findClass("oh.n3", classLoader);
+            Class<?> pipeline = XposedHelpers.findClass("sh.j3", classLoader);
             XposedBridge.hookAllConstructors(pipeline, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (!ENABLE.exists()) return;

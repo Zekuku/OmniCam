@@ -280,7 +280,7 @@ public final class MasterModeUnlock {
             // E(mode, int, surface, size) 是「按模式配置预览表面」的入口；照片模式在里面
             // 会算出 HLG/1010102 并调 D(...)，大师模式算出来是 SDR，所以 D 根本不调用。
             // 这里在 E 之后补一次 D(surface, size, HLG, RGBA1010102)。
-            Class<?> hdrE = XposedHelpers.findClassIfExists("bo.f0", classLoader);
+            Class<?> hdrE = XposedHelpers.findClassIfExists("co.l0", classLoader);
             if (hdrE != null) {
                 try {
                     de.robv.android.xposed.XposedBridge.hookAllMethods(hdrE, "E",
@@ -303,7 +303,7 @@ public final class MasterModeUnlock {
             }
             // 关键：照片模式用 D(surface, size, 302383104 /*HLG P3*/, 43 /*RGBA_1010102*/)
             // 把预览表面配成 10bit HDR；大师模式没有这步。marker 开时补上。
-            Class<?> hdrSurface = XposedHelpers.findClassIfExists("bo.f0", classLoader);
+            Class<?> hdrSurface = XposedHelpers.findClassIfExists("co.l0", classLoader);
             if (hdrSurface != null) {
                 try {
                     de.robv.android.xposed.XposedBridge.hookAllMethods(hdrSurface, "D",
@@ -323,8 +323,8 @@ public final class MasterModeUnlock {
                     Log.e(TAG, "hook preview surface hdr", error);
                 }
             }
-            // PreviewHDRControl（bo.f0）里设置预览 surface/dataspace 的调用，先记参数。
-            Class<?> hdr = XposedHelpers.findClassIfExists("bo.f0", classLoader);
+            // PreviewHDRControl（7.006.424: co.l0，原 bo.f0）里设置预览 surface/dataspace 的调用，先记参数。
+            Class<?> hdr = XposedHelpers.findClassIfExists("co.l0", classLoader);
             if (hdr != null) {
                 for (String mn : new String[] {"s", "u", "x", "D", "E"}) {
                     try {
@@ -345,7 +345,7 @@ public final class MasterModeUnlock {
             }
             // PreviewHDRControl 的 override：i=启用, j=dataspace, k=format。
             // 照片模式 E() 里走的就是这组值；大师模式 i=false 所以退回 SDR。
-            Class<?> hdrCtl = XposedHelpers.findClassIfExists("bo.f0", classLoader);
+            Class<?> hdrCtl = XposedHelpers.findClassIfExists("co.l0", classLoader);
             if (hdrCtl != null) {
                 try {
                     de.robv.android.xposed.XposedBridge.hookAllConstructors(hdrCtl,
@@ -363,7 +363,7 @@ public final class MasterModeUnlock {
                             }
                         });
                 } catch (Throwable error) {
-                    Log.e(TAG, "hook bo.f0 ctor", error);
+                    Log.e(TAG, "hook co.l0 ctor", error);
                 }
             }
             // 应用侧 BaseMode.ze()（字段 u2）：HDR 预览变换的总开关，照片 true / 大师 false。
@@ -433,17 +433,17 @@ public final class MasterModeUnlock {
                     Log.e(TAG, "hook sdk preview hdr", error);
                 }
             }
-            Class<?> wg = XposedHelpers.findClassIfExists("wg.g", classLoader);
+            Class<?> wg = XposedHelpers.findClassIfExists("ah.f", classLoader);
             if (wg != null) {
                 de.robv.android.xposed.XposedBridge.hookAllConstructors(wg, new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
                         try {
-                            java.lang.reflect.Field f = wg.getDeclaredField("S");
+                            java.lang.reflect.Field f = wg.getDeclaredField("X");
                             f.setAccessible(true);
                             f.setBoolean(null, true);
-                            Log.i(TAG, "FORCE wg.g.S = true");
+                            Log.i(TAG, "FORCE ah.f.X = true");
                         } catch (Throwable error) {
-                            Log.e(TAG, "set wg.g.S", error);
+                            Log.e(TAG, "set ah.f.X", error);
                         }
                     }
                 });
@@ -562,16 +562,17 @@ public final class MasterModeUnlock {
         new java.util.concurrent.atomic.AtomicBoolean();
 
     private static void installMasterGate(ClassLoader classLoader) {
-        Class<?> clazz = XposedHelpers.findClassIfExists("la.l0", classLoader);
+        // 7.006.424: la.l0 -> pa.s0, W()Z -> a0()Z（同 ints [1,0,0]、同 CameraConfig.j(String,Z)F）。
+        Class<?> clazz = XposedHelpers.findClassIfExists("pa.s0", classLoader);
         if (clazz == null) {
-            Log.i(TAG, "master gate: la.l0 not found, skipped");
+            Log.i(TAG, "master gate: pa.s0 not found, skipped");
             return;
         }
-        XposedHelpers.findAndHookMethod(clazz, "W", new XC_MethodHook() {
+        XposedHelpers.findAndHookMethod(clazz, "a0", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (active || !xpan) return;
                 if (Boolean.TRUE.equals(param.getResult()) && gateLogged.compareAndSet(false, true)) {
-                    Log.i(TAG, "master gate: la.l0.W() -> false (XPAN on, master UI off)");
+                    Log.i(TAG, "master gate: pa.s0.a0() -> false (XPAN on, master UI off)");
                 }
                 param.setResult(Boolean.FALSE);
             }

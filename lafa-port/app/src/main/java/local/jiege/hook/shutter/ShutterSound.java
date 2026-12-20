@@ -2,8 +2,10 @@ package local.jiege.hook.shutter;
 
 import android.content.Context;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.SoundPool;
+import android.os.Build;
 import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -21,6 +23,7 @@ import local.jiege.hook.common.Log;
 import local.jiege.hook.common.Settings;
 import local.jiege.hook.common.Symbols;
 import local.jiege.settings.ModuleSettings;
+import local.jiege.settings.ShutterAudio;
 
 /**
  * Gives the camera a shutter sound the phone can actually play, and keeps it audible in silent
@@ -46,9 +49,16 @@ import local.jiege.settings.ModuleSettings;
 public final class ShutterSound {
     private static final String TAG = "ShutterSound";
     private static final long PENDING_MS = 1000;
+    private static final AudioAttributes MEDIA_ATTRIBUTES = new AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build();
 
     private static final Object lock = new Object();
     private static volatile SoundPool shadowPool;
+    private static boolean shadowUsesMedia;
+    /** Reload the camera's samples when switching between alarm and headphone media. */
+    private static final Map<Integer, SampleLoader> sources = new HashMap<>();
     /** camera pool sample ID -> shadow pool sample ID */
     private static final Map<Integer, Integer> samples = new HashMap<>();
     /** stream IDs that were played on the shadow pool */
@@ -62,6 +72,7 @@ public final class ShutterSound {
     private static int nextStandIn = -1;
     private static final ShutterSample normalShutter = new ShutterSample(AudioManager.STREAM_SYSTEM);
     private static final ShutterSample mutedShutter = new ShutterSample(AudioManager.STREAM_ALARM);
+    private static final ShutterSample headphoneShutter = new ShutterSample(MEDIA_ATTRIBUTES);
     private static volatile boolean redirecting;
     private static volatile boolean cameraSilenced;
     /** The real shutter sound: the lafa APK ships camera_shutter_empty (1 ms of silence) and the
@@ -97,6 +108,7 @@ public final class ShutterSound {
                     cameraSilenced = true;
                     normalShutter.cancelPending();
                     mutedShutter.cancelPending();
+                    headphoneShutter.cancelPending();
                 }
             }
         });
@@ -128,19 +140,27 @@ public final class ShutterSound {
                 if (player != null) updatePlayerState(player, ringerField, ringerMode);
                 synchronized (lock) {
                     if (canPlayShutter(context, ringerMode)) {
-                        shutterFor(ringerMode).prepare(context, shutterResource(context));
+                        boolean media = useHeadphoneMedia(context);
+                        shutterFor(ringerMode, media).prepare(context, shutterResource(context));
+                        if (media && !sources.isEmpty()) shadowPool(true);
                     }
                 }
             }
         });
 
         XposedHelpers.findAndHookMethod(SoundPool.class, "load", Context.class, Integer.TYPE, Integer.TYPE, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                int selected = ShutterSoundChoice.load((SoundPool) param.thisObject, (Context) param.args[0],
+                    (Integer) param.args[1], (Integer) param.args[2]);
+                if (selected > 0) param.setResult(selected);
+            }
+
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!isCameraPool(param.thisObject) || !(param.getResult() instanceof Integer)) return;
-                synchronized (lock) {
-                    int shadowSample = shadowPool().load((Context) param.args[0], (Integer) param.args[1], (Integer) param.args[2]);
-                    samples.put((Integer) param.getResult(), shadowSample);
-                }
+                Context context = (Context) param.args[0];
+                int resource = (Integer) param.args[1];
+                int priority = (Integer) param.args[2];
+                mirrorSample((Integer) param.getResult(), pool -> pool.load(context, resource, priority));
             }
         });
 
@@ -148,9 +168,9 @@ public final class ShutterSound {
         XposedHelpers.findAndHookMethod(SoundPool.class, "load", String.class, Integer.TYPE, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!isCameraPool(param.thisObject) || !(param.getResult() instanceof Integer)) return;
-                synchronized (lock) {
-                    samples.put((Integer) param.getResult(), shadowPool().load((String) param.args[0], (Integer) param.args[1]));
-                }
+                String path = (String) param.args[0];
+                int priority = (Integer) param.args[1];
+                mirrorSample((Integer) param.getResult(), pool -> pool.load(path, priority));
             }
         });
 
@@ -158,18 +178,22 @@ public final class ShutterSound {
             Integer.TYPE, Float.TYPE, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!isCameraPool(param.thisObject)) return;
-                    if (redirecting && !stillWanted()) {
+                    Context context = currentApplication();
+                    int ringerMode = currentRingerMode(context);
+                    if (redirecting && ringerMode >= 0 && !shouldPlay(ringerMode)) {
                         // The setting turned off after the camera last refreshed its ringer mode.
                         synchronized (lock) {
                             shadowStreams.clear();
                             redirecting = false;
                         }
-                        if (currentRingerMode(null) != AudioManager.RINGER_MODE_NORMAL) {
+                        if (ringerMode != AudioManager.RINGER_MODE_NORMAL) {
                             param.setResult(0);
                             return;
                         }
                     }
-                    if (!redirecting) {
+                    boolean media = (ringerMode == AudioManager.RINGER_MODE_NORMAL || redirecting)
+                        && useHeadphoneMedia(context);
+                    if (!redirecting && !media) {
                         float gain = volumeGain();
                         param.args[1] = gain * (Float) param.args[1];
                         param.args[2] = gain * (Float) param.args[2];
@@ -180,6 +204,7 @@ public final class ShutterSound {
                             param.setResult(0);
                             return;
                         }
+                        shadowPool(media);
                         Integer shadowSample = samples.get((Integer) param.args[0]);
                         if (shadowSample == null || shadowSample <= 0) return;
                         // The camera's volume follows the (muted) system stream; on the shadow pool
@@ -253,15 +278,11 @@ public final class ShutterSound {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 if (!isCameraPool(param.thisObject)) return;
                 synchronized (lock) {
-                    if (shadowPool != null) shadowPool.release();
-                    shadowPool = null;
+                    releaseShadowPool();
+                    sources.clear();
                     normalShutter.release();
                     mutedShutter.release();
-                    samples.clear();
-                    shadowStreams.clear();
-                    loadedSamples.clear();
-                    pendingPlays.clear();
-                    standIns.clear();
+                    headphoneShutter.release();
                 }
             }
         });
@@ -306,7 +327,7 @@ public final class ShutterSound {
         synchronized (lock) {
             int ringerMode = currentRingerMode(context);
             if (!canPlayShutter(context, ringerMode)) return false;
-            return shutterFor(ringerMode).play(context, shutterResource(context));
+            return shutterFor(ringerMode, useHeadphoneMedia(context)).play(context, shutterResource(context));
         }
     }
 
@@ -315,7 +336,8 @@ public final class ShutterSound {
             || shouldPlay(ringerMode)) && cameraSoundOn(context);
     }
 
-    private static ShutterSample shutterFor(int ringerMode) {
+    private static ShutterSample shutterFor(int ringerMode, boolean media) {
+        if (media) return headphoneShutter;
         return ringerMode == AudioManager.RINGER_MODE_NORMAL ? normalShutter : mutedShutter;
     }
 
@@ -324,8 +346,7 @@ public final class ShutterSound {
         if (cached != 0) return cached;
         int resource = 0;
         try {
-            resource = context.getResources().getIdentifier("camera_shutter_v1", "raw", context.getPackageName());
-            if (resource == 0) resource = context.getResources().getIdentifier("camera_shutter", "raw", context.getPackageName());
+            resource = ShutterAudio.modernResource(context);
             shutterResource = resource;
         } catch (Throwable error) {
             Log.e(TAG, "shutter resource lookup failed", error);
@@ -367,10 +388,48 @@ public final class ShutterSound {
         return false;
     }
 
-    /** Whether the settings still want the shadow pool at the current ringer mode (read at play time). */
-    private static boolean stillWanted() {
-        int ringerMode = currentRingerMode(null);
-        return ringerMode < 0 || shouldPlay(ringerMode);
+    /** Check Android's selected media outputs so a connected headset with speaker routing is excluded. */
+    private static boolean useHeadphoneMedia(Context context) {
+        if (context == null || !Settings.get(ModuleSettings.SHUTTER_KEEP_MEDIA)) return false;
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        if (audio == null) return false;
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                var outputs = audio.getAudioDevicesForAttributes(MEDIA_ATTRIBUTES);
+                return !outputs.isEmpty() && outputs.stream().allMatch(ShutterSound::isHeadphone);
+            } catch (RuntimeException error) {
+                return false;
+            }
+        }
+        for (AudioDeviceInfo device : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            if (isHeadphone(device)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isHeadphone(AudioDeviceInfo device) {
+        switch (device.getType()) {
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+            case AudioDeviceInfo.TYPE_HEARING_AID:
+            case AudioDeviceInfo.TYPE_BLE_HEADSET:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean shadowPlaybackAllowed() {
+        if (cameraSilenced) return false;
+        Context context = currentApplication();
+        int ringerMode = currentRingerMode(context);
+        boolean media = useHeadphoneMedia(context);
+        if (shadowUsesMedia) {
+            return media && (ringerMode == AudioManager.RINGER_MODE_NORMAL || shouldPlay(ringerMode));
+        }
+        return !media && (ringerMode < 0 || shouldPlay(ringerMode));
     }
 
     private static int currentRingerMode(Context context) {
@@ -418,21 +477,45 @@ public final class ShutterSound {
         }
     }
 
-    // Creation and publication, like the sample maps and release, run under lock.
-    private static SoundPool shadowPool() {
-        if (shadowPool == null) {
-            SoundPool pool = new SoundPool.Builder()
-                .setMaxStreams(10)
-                .setAudioAttributes(new AudioAttributes.Builder()
-                    // On RMX5200 /odm/etc/audio/audio_policy_volumes.xml caps STREAM_SYSTEM_ENFORCED
-                    // on speaker to -24 dB; STREAM_ALARM is unmuted in silent/vibrate and reaches 0 dB.
-                    .setLegacyStreamType(AudioManager.STREAM_ALARM)
-                    .build())
-                .build();
-            pool.setOnLoadCompleteListener(ShutterSound::shadowLoaded);
-            shadowPool = pool;
+    private interface SampleLoader {
+        int load(SoundPool pool);
+    }
+
+    private static void mirrorSample(int sample, SampleLoader loader) {
+        if (sample <= 0) return;
+        synchronized (lock) {
+            sources.put(sample, loader);
+            if (shadowPool == null) shadowPool(false);
+            else samples.put(sample, loader.load(shadowPool));
         }
-        return shadowPool;
+    }
+
+    // Creation, sample maps and release all run under lock.
+    private static void shadowPool(boolean media) {
+        if (shadowPool != null && shadowUsesMedia != media) releaseShadowPool();
+        if (shadowPool != null) return;
+        // Keep lafa's alarm stream for the silent/vibrate speaker path.
+        AudioAttributes attributes = media ? MEDIA_ATTRIBUTES : legacyAttributes(AudioManager.STREAM_ALARM);
+        shadowPool = new SoundPool.Builder().setMaxStreams(10).setAudioAttributes(attributes).build();
+        shadowUsesMedia = media;
+        shadowPool.setOnLoadCompleteListener(ShutterSound::shadowLoaded);
+        for (Map.Entry<Integer, SampleLoader> entry : sources.entrySet()) {
+            samples.put(entry.getKey(), entry.getValue().load(shadowPool));
+        }
+    }
+
+    private static void releaseShadowPool() {
+        if (shadowPool != null) shadowPool.release();
+        shadowPool = null;
+        samples.clear();
+        shadowStreams.clear();
+        loadedSamples.clear();
+        pendingPlays.clear();
+        standIns.clear();
+    }
+
+    private static AudioAttributes legacyAttributes(int streamType) {
+        return new AudioAttributes.Builder().setLegacyStreamType(streamType).build();
     }
 
     // Called under lock. Discard requests whose sample never reported completion.
@@ -465,7 +548,7 @@ public final class ShutterSound {
                 it.remove();
                 shadowStreams.remove(entry.getKey());
                 if (status != 0 || SystemClock.uptimeMillis() - play.time > PENDING_MS
-                        || cameraSilenced || !stillWanted()) continue;
+                        || !shadowPlaybackAllowed()) continue;
                 int stream = play.start();
                 if (stream == 0) continue;
                 shadowStreams.add(stream);
@@ -477,7 +560,7 @@ public final class ShutterSound {
 
     /** The substitute shutter owns its load listener, independently of the camera's SoundPool. */
     private static final class ShutterSample {
-        private final int streamType;
+        private final AudioAttributes attributes;
         private final ArrayDeque<Long> captures = new ArrayDeque<>();
         private SoundPool pool;
         private int sample;
@@ -485,7 +568,11 @@ public final class ShutterSound {
         private boolean ready;
 
         ShutterSample(int streamType) {
-            this.streamType = streamType;
+            this(legacyAttributes(streamType));
+        }
+
+        ShutterSample(AudioAttributes attributes) {
+            this.attributes = attributes;
         }
 
         // All access, including the asynchronous callback, runs under ShutterSound.lock.
@@ -500,7 +587,7 @@ public final class ShutterSound {
             if (pool == null) {
                 pool = new SoundPool.Builder()
                     .setMaxStreams(10)
-                    .setAudioAttributes(new AudioAttributes.Builder().setLegacyStreamType(streamType).build())
+                    .setAudioAttributes(attributes)
                     .build();
                 pool.setOnLoadCompleteListener(this::onLoad);
             }
@@ -535,7 +622,8 @@ public final class ShutterSound {
                 Context context = currentApplication();
                 if (context != null) {
                     int ringerMode = currentRingerMode(context);
-                    if (shutterFor(ringerMode) == this && canPlayShutter(context, ringerMode)) {
+                    if (canPlayShutter(context, ringerMode)
+                            && shutterFor(ringerMode, useHeadphoneMedia(context)) == this) {
                         long now = SystemClock.uptimeMillis();
                         for (long capture : captures) {
                             if (now - capture <= PENDING_MS) playReady();

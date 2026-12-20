@@ -8,11 +8,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import local.jiege.settings.ModuleSettings
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.SmallTitle
 
 /**
  * The 照片 card: natural photo mode (a master switch that opens the two features it turns off, both on
@@ -21,12 +18,11 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
  * video is shaky; applies when the camera reopens).
  */
 @Composable
-internal fun PhotoSection(store: SettingsStore, cardModifier: Modifier) {
+internal fun PhotoSection(store: SettingsStore) {
     val context = LocalContext.current
     var natural by remember { mutableStateOf(store.get(ModuleSettings.NATURAL_MODE)) }
     var unlock25 by remember { mutableStateOf(store.get(ModuleSettings.UNLOCK_25MP)) }
-    SmallTitle(text = "照片")
-    Card(modifier = cardModifier) {
+    UiGroup(title = "照片") {
         SettingSwitch(
             store = store,
             key = ModuleSettings.NATURAL_MODE,
@@ -42,6 +38,32 @@ internal fun PhotoSection(store: SettingsStore, cardModifier: Modifier) {
                     summary = if (LafaSupport.isLafa) "零掉 EnhanceNet 的融合权重，文字和纹理不再被网络重绘"
                     else "文字和纹理不再被网络重绘，同时关闭头发锐化",
                 )
+                if (LafaSupport.isLafa) {
+                    SettingSwitch(
+                        store = store,
+                        key = ModuleSettings.NATURAL_NO_LDR,
+                        title = "关闭局部反差增强（LDR）",
+                        summary = "跳过普通照片的局部反差和面部反差修饰",
+                    )
+                    SettingSwitch(
+                        store = store,
+                        key = ModuleSettings.NATURAL_NO_SUNSET,
+                        title = "关闭落日特调",
+                        summary = "关闭普通照片的落日识别与额外增色",
+                    )
+                    SettingSwitch(
+                        store = store,
+                        key = ModuleSettings.NATURAL_NO_TELE_CONTRAST,
+                        title = "关闭长焦反差增强",
+                        summary = "普通照片在 10× 起抑制多帧合成后的局部提反差",
+                    )
+                    SettingSwitch(
+                        store = store,
+                        key = ModuleSettings.NATURAL_NO_TELE_SR,
+                        title = "关闭 AI 超清望远",
+                        summary = "普通照片从 60× 起关闭原厂 AI 超清望远",
+                    )
+                }
                 // lafa's conf_tuning_params.json has no lceStrength/usmStrength keys (the values
                 // live elsewhere in this ROM), so the switch would do nothing.
                 if (!LafaSupport.isLafa) {
@@ -51,23 +73,20 @@ internal fun PhotoSection(store: SettingsStore, cardModifier: Modifier) {
                         title = "关闭局部对比度增强（LCE）",
                     )
                 }
-                // lafa: the soften step needs the HDRTransform guided-filter eps site, which this
-                // ROM's library does not provide (see HANDOFF §8.7), so the slider would do nothing.
-                if (!LafaSupport.isLafa) {
-                    SettingPercent(
-                        store = store,
-                        key = ModuleSettings.NATURAL_SOFTEN,
-                        title = "进一步柔化",
-                        summary = "不作用于大师模式和理光模式",
-                    )
-                }
+                SettingPercent(
+                    store = store,
+                    key = ModuleSettings.NATURAL_SOFTEN,
+                    title = "进一步柔化",
+                    summary = if (LafaSupport.isLafa) "减弱普通照片多帧合成时的细节锐化"
+                    else "不作用于大师模式和理光模式",
+                )
             }
         }
         SettingSwitch(
             store = store,
             key = ModuleSettings.UNLOCK_25MP,
             title = "放宽 25MP 成片限制",
-            summary = "只在相机设置打开「超清优先」时生效，改完重启相机生效",
+            summary = "只在相机设置打开「超清优先」时生效",
             onChange = { unlock25 = it },
         )
         AnimatedVisibility(visible = unlock25) {
@@ -104,7 +123,7 @@ internal fun PhotoSection(store: SettingsStore, cardModifier: Modifier) {
                 store = store,
                 key = ModuleSettings.WIDE_21MM_STOP,
                 title = "开启主摄满画幅",
-                summary = "为大多数模式开启主摄 21mm 快捷焦段，同时将哈苏超清与 XPAN 模式的 24mm 改为 21mm",
+                summary = "为大多数模式添加主摄21mm快捷焦段",
                 // The HAL half (SAT switch ratio 0.875) is a bind mount only the module can make,
                 // and wide21.sh runs at boot, so the switch takes effect on the next reboot.
                 onChange = { on ->
@@ -115,14 +134,7 @@ internal fun PhotoSection(store: SettingsStore, cardModifier: Modifier) {
                 store = store,
                 key = ModuleSettings.TELE_65_STOP,
                 title = "开启长焦满画幅",
-                summary = "为大多数模式开启长焦 65mm 快捷焦段，同时将哈苏超清与 XPAN 模式的 72mm 改为 65mm",
-            )
-            ModuleFlagSwitch(
-                store = store,
-                key = ModuleSettings.PALETTE,
-                flag = "palette_on",
-                receipt = "palette_applied",
-                title = "调色盘",
+                summary = "为大多数模式添加长焦65mm快捷焦段",
             )
             SettingSwitch(
                 store = store,

@@ -15,11 +15,12 @@ import local.jiege.settings.ModuleSettings;
 /**
  * 哈苏超清 (high pixel mode): the photo mode's filter, palette and soft light.
  *
- * The mode is built without them. The merged configs give it what the backend needs (the filter and beauty
- * features in the feature graph, the palette capture node in the algorithm switch config; capture already has a
- * filter node). What is left are the places in the app that decide by mode name, hooked here so the mode is
- * treated like photo mode, all behind the HIGH_PIXEL_EFFECTS switch except the beauty model (the graph adds its
- * feature unconditionally):
+ * The mode is built without them. The merged feature configs give it the filter and beauty features in the
+ * feature graph; the palette capture node is injected by {@link local.jiege.hook.palette.PaletteCaptureMeta}
+ * at request time (the old palette config mounts are retired; the ROM's native palette backend is used).
+ * What is left are the places in the app that decide by mode name, hooked here so the mode is treated like
+ * photo mode, all behind the HIGH_PIXEL_EFFECTS switch except the beauty model (the graph adds its feature
+ * unconditionally):
  * - the mode reports the filter menu, filter process and palette as supported;
  * - the hard-coded "modes that use the normal filter" list and the soft light lists include it;
  * - the right-hand enter button (BaseMode.Li) is shown, and its beauty UI manager can look the mode up;
@@ -57,9 +58,14 @@ public final class HighPixelEffects {
         Log.guard(TAG, "request log", () -> HighPixelDiagnostics.install(classLoader));
     }
 
-    /** The photo mode's answer to "palette supported" without the mode restriction (the config flag). */
-    private static boolean paletteConfigured(Method paletteMode) throws Throwable {
-        return (Boolean) XposedBridge.invokeOriginalMethod(paletteMode, null, new Object[] {"common"});
+    /**
+     * HP palette availability. The old global palette switch is gone and the ROM answers this from
+     * its own config; HP is the one mode the stock config leaves out. The native palette backend is
+     * present on this ROM, so HP can answer true directly instead of borrowing the common-mode answer
+     * (which a future OTA could remove without warning).
+     */
+    private static boolean paletteConfigured(Method paletteMode) {
+        return true;
     }
 
     private static void hookEntries(Class<?> mode, final Method paletteMode) {

@@ -131,14 +131,6 @@ public final class MasterX10Controller {
         return state == XPAN || state == MASTER_XPAN;
     }
 
-    /**
-     * 大师滤镜组的载体：XPAN 的物理滤镜轮，或已生效的大师。
-     * master+xpan（未启用）仍由 XPAN 这条保留物理滤镜；master-only 未挂候选时不注入。
-     */
-    public static boolean masterFilterCarrier() {
-        return xpanActive() || masterActive();
-    }
-
     /** 未启用时的原因，写日志/回执用。 */
     public static String rejectReason() {
         if (rollbackFlag()) return "rollback flag set";

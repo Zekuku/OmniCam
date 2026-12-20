@@ -12,15 +12,16 @@ import local.jiege.hook.common.Log;
 /**
  * Probe: make the normal photo mode ask for a 4096x3072 preview, at the decision point.
  *
- * <p>Every photo mode gets its preview size from {@code BaseMode.ba} → {@code sm.l3.ba}, which
- * first asks {@code Q2()}. For the normal photo mode that is {@code sm.l3.Q2}; it maps the still
- * size to the live clip size ({@code loh.t2.o}, 1728x1296 here) and returns null when live photo
- * is off, letting {@code BaseMode.ba} pick from {@code com.oplus.control.preview.sizes}.
+ * <p>Every photo mode gets its preview size from {@code BaseMode.ca} (was {@code ba}) →
+ * {@code um.y2.ca} (was {@code sm.l3.ba}), which first asks {@code O2()} (was {@code Q2}). For the
+ * normal photo mode that is {@code um.y2.O2}; it maps the still size to the live clip size
+ * (1728x1296 here) and returns null when live photo is off, letting {@code BaseMode.ca} pick from
+ * {@code com.oplus.control.preview.sizes}.
  *
  * <p>The stock config key {@code com.oplus.camera.livephoto.pre.full.size.configure} would override
  * that result, but only when the photo ratio is literally "full" (verified on device: the key was
  * answered 4096x3072, the session still built a 1920x1440 ImageReader). So this probe answers
- * {@code Q2()} itself, which is the same place the high-pixel mode returns its 4096x3072.
+ * {@code O2()} itself, which is the same place the high-pixel mode returns its 4096x3072.
  *
  * <p>Difference from the 第三十一轮 experiment: that one resized the ImageReader after the decision
  * ({@code vm.c.f/g}); this one changes what the camera decides, before any stream exists. Whether
@@ -35,14 +36,14 @@ public final class NormalLivePreviewProbe {
     private static final String TAG = "NormalLivePreview";
     private static final File ROOT = new File("/data/user/0/com.oplus.camera/files/jiege");
     /** Photo-mode base class that owns the preview-size decision. */
-    private static final String PHOTO_MODE = "sm.l3";
-    private static final String Q2 = "Q2";
-    /** Live-photo presenter: H1 builds the clip's MediaFormat from the preview size. */
-    private static final String LIVE_PRESENTER = "oh.y1";
-    private static final String H1 = "H1";
-    /** Live-photo pipeline: Y7 (onPrepare) stores the crop preview size in Y0, which A8 turns into
-     *  image_crop_preview_*; the GL viewport follows it. */
-    private static final String LIVE_PIPELINE = "mh.b0";
+    private static final String PHOTO_MODE = "um.y2";
+    private static final String O2 = "O2";
+    /** Live-photo presenter: J1 builds the clip's MediaFormat from the preview size. */
+    private static final String LIVE_PRESENTER = "sh.r1";
+    private static final String J1 = "J1";
+    /** Live-photo pipeline (qh.y, renamed by R8 in 424): Y7 (onPrepare) stores the crop preview size
+     *  in Y0, which A8 turns into image_crop_preview_*; the GL viewport follows it. Y7/A8/Y0 kept names. */
+    private static final String LIVE_PIPELINE = "qh.y";
     private static final String ON_PREPARE = "Y7";
     private static final String CROP_FIELD = "Y0";
 
@@ -59,19 +60,19 @@ public final class NormalLivePreviewProbe {
         refresh();
         Log.guard(TAG, "preview size override", () -> {
             Class<?> photoMode = XposedHelpers.findClass(PHOTO_MODE, classLoader);
-            XposedBridge.hookAllMethods(photoMode, Q2, new XC_MethodHook() {
+            XposedBridge.hookAllMethods(photoMode, O2, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!refresh() || !on) return;
                     param.setResult(target);
                     if (!answered) {
                         answered = true;
-                        Log.i(TAG, "Q2 answered " + target.getWidth() + "x" + target.getHeight()
+                        Log.i(TAG, "O2 answered " + target.getWidth() + "x" + target.getHeight()
                             + " in " + param.thisObject.getClass().getName());
                     }
                 }
             });
             Class<?> presenter = XposedHelpers.findClass(LIVE_PRESENTER, classLoader);
-            XposedBridge.hookAllMethods(presenter, H1, new XC_MethodHook() {
+            XposedBridge.hookAllMethods(presenter, J1, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (!refresh() || !on) return;
                     try {
@@ -97,7 +98,7 @@ public final class NormalLivePreviewProbe {
     }
 
     /**
-     * The live encoder input is configured from these formats and {@code oh.n3.s} copies the
+     * The live encoder input is configured from these formats and {@code sh.j3.s} copies the
      * preview ImageData into it 1:1; a format smaller than the preview makes that copy run past
      * the buffer (SIGSEGV in HardwareBufferUtils.nativeCopy). Main video is the first video
      * format; the others (sub video) are left alone.

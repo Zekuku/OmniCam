@@ -31,8 +31,6 @@ public final class DiagnosticsContract {
     public static final String KEY_FILES_MOUNTED = "filesMounted";
     /** Recent module log lines of the camera process. */
     public static final String KEY_LOG = "log";
-    /** The camera's master filter list (MasterFilterContract stock list text), null before the camera built it. */
-    public static final String KEY_MASTER_STOCK = "masterStock";
 
     private DiagnosticsContract() {}
 }

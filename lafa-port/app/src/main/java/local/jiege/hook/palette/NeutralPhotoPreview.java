@@ -42,14 +42,20 @@ public final class NeutralPhotoPreview {
     public static void install(ClassLoader loader) {
         if (OFF.isFile()) return;
         Log.guard(TAG, "photo preview", () -> {
-            Class<?> renderer = XposedHelpers.findClass("com.oplus.camera.common.gl.o", loader);
-            Class<?> texture = XposedHelpers.findClass("com.oplus.camera.common.gl.s0", loader);
+            // 7.006.424 names: renderer com.oplus.camera.common.gl.q, texture
+            // com.oplus.camera.common.gl.t0 (field "o" keeps its name and now has type t0);
+            // texture upload t0.H, draw A0(gl.c), renderer table upload w([FIZ).
+            // Impersonating gl.* classes with the pre-OTA simple names are decoys (2 methods /
+            // lambda only), so keep the fully qualified names above.
+            // Lut3dDataManager fields: mode R, type O, camera Q ($b.a unchanged).
+            Class<?> renderer = XposedHelpers.findClass("com.oplus.camera.common.gl.q", loader);
+            Class<?> texture = XposedHelpers.findClass("com.oplus.camera.common.gl.t0", loader);
             Class<?> manager = XposedHelpers.findClass("com.oplus.camera.common.utils.Lut3dDataManager", loader);
             Class<?> holder = XposedHelpers.findClass(manager.getName() + "$b", loader);
             Field singleton = XposedHelpers.findField(holder, "a");
-            Field mode = XposedHelpers.findField(manager, "P");
-            Field type = XposedHelpers.findField(manager, "M");
-            Field camera = XposedHelpers.findField(manager, "O");
+            Field mode = XposedHelpers.findField(manager, "R");
+            Field type = XposedHelpers.findField(manager, "O");
+            Field camera = XposedHelpers.findField(manager, "Q");
             Field lutTexture = XposedHelpers.findField(renderer, "o");
             ThreadLocal<Object> drawing = new ThreadLocal<>();
             final float[] reset = loadResetTable();
@@ -72,9 +78,9 @@ public final class NeutralPhotoPreview {
                     }
                 }
             };
-            XposedHelpers.findAndHookMethod(renderer, "v", float[].class, int.class, boolean.class, swap);
-            XposedHelpers.findAndHookMethod(texture, "G", float[].class, swap);
-            XposedHelpers.findAndHookMethod(renderer, "y0", "com.oplus.camera.common.gl.b", new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod(renderer, "w", float[].class, int.class, boolean.class, swap);
+            XposedHelpers.findAndHookMethod(texture, "H", float[].class, swap);
+            XposedHelpers.findAndHookMethod(renderer, "A0", "com.oplus.camera.common.gl.c", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     param.setObjectExtra(TAG, drawing.get());
                     drawing.set(param.thisObject);

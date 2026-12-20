@@ -362,7 +362,7 @@ public final class MasterEffectMenuProbe {
         return location[0] + "," + location[1] + " " + view.getWidth() + "x" + view.getHeight();
     }
 
-    /** 给同包的 MasterFilterStrip 用：它已经在稳定地跟踪 Activity 与 CaptureParams。 */
+    /** 供同包的大师钩子使用：这里已经在稳定地跟踪 Activity 与 CaptureParams。 */
     static Activity currentActivity() {
         return activity;
     }
@@ -374,7 +374,7 @@ public final class MasterEffectMenuProbe {
 
     private static boolean isMasterMode() {
         Object key = XposedHelpers.callStaticMethod(
-                XposedHelpers.findClass("cb.a", loader), "b", MODE_KEY);
+                XposedHelpers.findClass("gb.a", loader), "b", MODE_KEY);
         Object manager = XposedHelpers.callStaticMethod(
                 XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader), "getInstance");
         Object value = XposedHelpers.callMethod(manager, "b", key, "common");

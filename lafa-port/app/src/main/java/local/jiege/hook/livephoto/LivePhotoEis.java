@@ -9,7 +9,7 @@ import local.jiege.settings.ModuleSettings;
 /**
  * 实况照片：关掉相机应用侧的视频防抖（EIS）。
  *
- * <p>{@code oh.y1.onResume} rebuilds the live photo operation bitmask {@code nh.a.a} for the next
+ * <p>{@code sh.r1.onResume} rebuilds the live photo operation bitmask {@code rh.a.a} for the next
  * session. Bit {@code 0x4000} ({@code FLAG_ENABLE_EIS}) is set only when
  * {@code CameraConfig.d("com.oplus.camera.livephoto.enable.eis", false, false)} is true and the
  * {@code persist.camera.livephoto.disable.eis} property is not. With the bit set the presenter logs
@@ -30,7 +30,7 @@ public final class LivePhotoEis {
     private static final String TAG = "LivePhotoEis";
     private static final String CONFIG = "com.oplus.camera.configure.CameraConfig";
     private static final String ENABLE_KEY = "com.oplus.camera.livephoto.enable.eis";
-    /** {@code CameraConfig.d}: the keyed reader that oh.y1.onResume uses for the EIS flag. */
+    /** {@code CameraConfig.d}: the keyed reader that sh.r1.onResume uses for the EIS flag. */
     private static final String READER = "d";
     private static boolean suppressedLogged;
 

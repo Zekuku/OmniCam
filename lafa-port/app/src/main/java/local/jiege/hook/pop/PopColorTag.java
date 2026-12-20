@@ -36,8 +36,8 @@ import local.jiege.hook.common.Symbols;
  * </ul>
  *
  * <p>Only stills whose shutter happened while POP was drawing are touched. A capture is tied to its
- * file by the timestamp in the file name ({@code IMGyyyyMMddHHmmss}), the same way
- * {@code PopGlow.stillWanted} does it; when no capture record matches, nothing is changed.
+ * file by the timestamp in the file name ({@code IMGyyyyMMddHHmmss}), the same way the POP
+ * timestamp helpers do it; when no capture record matches, nothing is changed.
  */
 public final class PopColorTag {
     private static final String TAG = "PopColorTag";

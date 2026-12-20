@@ -23,8 +23,22 @@ public final class PopPort {
         }
     }
 
+    /**
+     * POP shutter geometry (marker files/jiege/pop_shutter_geometry, default off): keep the
+     * shutter's ring and disc rectangles centred when the shutter changes size between modes.
+     * The class checks the marker and every Shutter.* symbol itself; a miss disables only this fix.
+     */
+    public static void installShutterGeometry(ClassLoader classLoader) {
+        try {
+            PopShutterGeometry.install(classLoader);
+        } catch (Throwable error) {
+            Log.e(TAG, "POP shutter geometry fix unavailable", error);
+        }
+    }
+
     /** POP high pixel: in good light POP uses photo mode's 25M output decision (module setting). */
     public static void installHighPixel(ClassLoader classLoader) {
+        PopHighResGate.install(classLoader);
         PopHighPixel.install(classLoader);
     }
 
@@ -48,7 +62,7 @@ public final class PopPort {
             Log.e(TAG, "POP face retouch guard unavailable", error);
         }
         try {
-            PopHighPixel.install(classLoader);
+            installHighPixel(classLoader);
         } catch (Throwable error) {
             Log.e(TAG, "POP high pixel hook unavailable", error);
         }

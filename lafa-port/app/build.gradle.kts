@@ -10,10 +10,12 @@ android {
 
     defaultConfig {
         applicationId = "local.zk.camera"
-        minSdk = 28
+        // COUI (io.github.itoseo:coui) declares minSdkVersion 31 in its AAR manifest;
+        // the merger refuses a lower app minSdk. The module targets RMX5200 / Android 16.
+        minSdk = 31
         targetSdk = 35
-        versionCode = 1200
-        versionName = "Hydrogen 1.2.0"
+        versionCode = 1400
+        versionName = "1.4.0"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static") }
@@ -67,6 +69,8 @@ dependencies {
     compileOnly(files("libs/api-82.jar"))
     implementation("org.luckypray:dexkit:2.3.0")
     implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.4")
+    // COUI: the component UI kit the reference Opus 3.4.0 app is built with (locked version).
+    implementation("io.github.itoseo:coui:0.0.1-alpha11")
+    implementation("io.github.itoseo:coui-icons:0.0.1-alpha11")
+    implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
 }

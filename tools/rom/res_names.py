@@ -14,7 +14,7 @@ for typ in ("string", "array"):
 if not names:
     # fall back: try a curated list from the key pool
     import sys as _s
-    names = set(x.strip() for x in open("~/rom/retro_keys.txt"))
+    names = set(x.strip() for x in open("/home/zeku/rom/retro_keys.txt"))
 out = []
 for name in sorted(names):
     if not rx.search(name):

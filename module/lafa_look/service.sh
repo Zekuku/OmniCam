@@ -90,24 +90,53 @@ fi
 # 重刷模块会清空 config/ 下的现场开关（zip 只带 config/current）。这里按应用设置把「应该开着」的
 # 开关补回来，避免出现「设置页显示开着、模块其实关着」的静默不一致——2026-12-01 第 262 轮就是
 # 因此让主摄满画幅的 HAL 表一直没挂（wide21.sh 读到的是关）。只补不删：要关仍以 flag 文件为准。
+# POP（M1.2-A）：偏好里的 pop_mode 只是「用户点过开」，不能单独把 POP 放回来——当前 App 开关仍置灰，
+# 用户没有关掉它的入口。恢复必须同时满足：prefs pop_mode=true、内部启用标记 /data/adb/pop/enable
+# 存在（只有 toggle-pop.sh on 迁移成功才写，off 或失败即清）、config/pop 不存在。缺一不创建。
 restore_app_flags() {
-  local prefs key flag pair
+  local prefs key flag pair enable=/data/adb/pop/enable
   prefs=$(ls /data/misc/apexdata/*/prefs/local.zk.camera/module_settings.xml 2>/dev/null | head -1)
   [ -z "$prefs" ] && prefs=/data/user/0/local.zk.camera/shared_prefs/module_settings.xml
   [ -f "$prefs" ] || return 0
-  for pair in xpan_mode:xpan palette:palette_on hasselblad_hp:hp; do
+  for pair in xpan_mode:xpan hasselblad_hp:hp pop_mode:pop; do
     key=${pair%%:*}
     flag=${pair#*:}
     [ -f "$MODDIR/config/$flag" ] && continue
-    grep -q "name=\"$key\" value=\"true\"" "$prefs" 2>/dev/null && touch "$MODDIR/config/$flag"
+    grep -q "name=\"$key\" value=\"true\"" "$prefs" 2>/dev/null || continue
+    if [ "$flag" = pop ] && [ ! -f "$enable" ]; then
+      echo "OmniCam: pop_mode preference ignored (no $enable)" >&2
+      continue
+    fi
+    touch "$MODDIR/config/$flag"
   done
 }
 restore_app_flags
 
+# Palette chain retired 2026-12-12: the ROM now ships the palette backend, tables and SDK, so the
+# module no longer mounts the X9U/X10 libraries, camera configs, basictone copy or SDK dex, and no
+# longer stages the gallery SDK jar. Run this before POP/HP/master so a stale palette_on flag can
+# never make master_x10 rebind the old algo config; the mount sources are gone after the module
+# update, and a reboot is enough for the old layers.
+cleanup_legacy_palette() {
+  rm -f "$MODDIR/config/palette_on" "$MODDIR/config/palette_off" \
+        "$MODDIR/config/palette_applied" "$MODDIR/config/palette.log"
+  rm -rf /data/adb/lafa_palette
+  CAM_JIEGE=/data/user/0/com.oplus.camera/files/jiege
+  rm -rf "$CAM_JIEGE/ipu" "$CAM_JIEGE/palette_preview"
+  rm -f "$CAM_JIEGE/palette_capture_on" "$CAM_JIEGE/palette_capture_off" \
+        "$CAM_JIEGE/palette_gate_on" "$CAM_JIEGE/palette_preview_tables_on" \
+        "$CAM_JIEGE/lut_mode_refresh_on" "$CAM_JIEGE/combine_lut_probe"
+  rm -rf /data/user/0/com.coloros.gallery3d/files/jiege_ipu
+  # In case the module update left the old payload/scripts in place.
+  rm -rf "$MODDIR/payload/palette" "$MODDIR/payload/ipu"
+  rm -f "$MODDIR/bin/palette.sh" "$MODDIR/bin/palette-files.txt"
+}
+cleanup_legacy_palette
+
 # POP (retroCamera) config layers. Dying without them is worse than not having POP: the mode row
 # lives in the camera's private mode_data.db, so the app keeps listing POP while the configs are
-# gone, and entering it freezes the viewfinder. `touch config/pop` turns this on; to turn it off,
-# remove that flag and run tools/pop_rollback.sh (it also drops the mode_data.db row).
+# gone, and entering it freezes the viewfinder. `touch config/pop` turns this on; turn it off with
+# bin/toggle-pop.sh off, which also drops the mode_data.db row (M1 安全流程).
 [ -f "$MODDIR/config/pop" ] && sh "$MODDIR/bin/pop.sh" >/dev/null 2>&1
 # pop.sh 内部已经跑过 hp.sh（它要先把 HP 的 feature 补进去）。POP 开着时这里**不能**再跑一次
 # hp.sh：那会在 SAT 的 feature 之上再 bind 一层，toybox 的 bind-on-bind 会顺带把挂载点落到
@@ -125,9 +154,16 @@ hp_record() {
     echo "failed-$1" > "$MODDIR/config/hp_applied"
   fi
 }
-# POP 总开关的"已应用"回执（第 88 轮）：守护进程比较 config/pop 与这个值，变了就调
-# bin/pop_on.sh / bin/pop_off.sh。开机这一段已经按标记挂过（或没挂）POP，所以这里直接对齐。
-[ -f "$MODDIR/config/pop" ] && echo on > "$MODDIR/config/pop_applied" || echo off > "$MODDIR/config/pop_applied"
+# POP 总开关回执（M1 / S10）：不再按 flag 无条件写。开机这一段只让脚本复核一次挂载与模式库，
+# 由 pop_on/off 自己写 on/off 或 failed-*；期望态与回执不一致时交给下面的守护进程补做。
+if [ -f "$MODDIR/config/pop" ]; then
+  sh "$MODDIR/bin/pop_on.sh" --verify-only --locked >/dev/null 2>&1
+else
+  sh "$MODDIR/bin/pop_off.sh" --verify-only --locked >/dev/null 2>&1
+fi
+# M1.3: refresh the camera-readable POP state mirror after the boot-time recheck. The receipt itself
+# stays written by pop_on/off only; this only copies expected/applied/detail.
+[ -x "$MODDIR/bin/pop_state.sh" ] && sh "$MODDIR/bin/pop_state.sh" >/dev/null 2>&1
 
 # XPAN 开关的前提（第 128 轮）：payload 不在就自动把标记删掉 —— 门控开了但 native 没注册，
 # 结果就是「入口在、进去冻住」。对应脚本 bin/xpan.sh 负责切换与重建模式库。
@@ -160,95 +196,6 @@ if [ -x "$MODDIR/bin/sc_lut.sh" ]; then
   fi
 fi
 
-# Palette chain (X9U/QTI): libs + camera configs + basictone merge + SDK dex. Must run after
-# POP/HP/master_sat/SC binds so the merge copies the final live basictone. Fail-safe.
-palette_want() {
-  if [ -f "$MODDIR/config/palette_on" ] && [ ! -f "$MODDIR/config/palette_off" ]; then
-    echo on
-  else
-    echo off
-  fi
-}
-GALLERY=/data/user/0/com.coloros.gallery3d
-GALLERY_IPU=$GALLERY/files/jiege_ipu
-GALLERY_JAR=$MODDIR/payload/ipu/com.oplus.camera.unit.sdk.jar
-GALLERY_SDK=$GALLERY_IPU/com.oplus.camera.unit.sdk.jar
-GALLERY_READY=$GALLERY_IPU/ready
-palette_apply() {
-  # A new gallery process must not load the SDK while its underlying mounts are changing.
-  if [ -e "$GALLERY_READY" ]; then rm -f "$GALLERY_READY" || return 1; fi
-  sh "$MODDIR/bin/palette.sh" apply > "$MODDIR/config/palette.log" 2>&1
-}
-
-# MF-1 fix: palette_apply mounts palette/config/oplus_camera_algo_switch_config
-# unconditionally when its top layer is not palette. That covers the M1.1b master
-# candidate. Re-run the single writer after every palette_apply so master_x10 is
-# the last writer (boot and daemon); otherwise the switch stays "on" while the
-# candidate is gone and the identity is fail-closed.
-master_x10_apply() {
-  [ -x "$MODDIR/bin/master_x10.sh" ] || return 0
-  sh "$MODDIR/bin/master_x10.sh" apply >/dev/null 2>&1
-}
-PALETTE_APP=/data/user/0/com.oplus.camera/files
-PALETTE_FAILED=
-if [ "$(palette_want)" = off ] || [ -d "$PALETTE_APP" ]; then
-  palette_apply || PALETTE_FAILED=$(palette_want)
-else
-  # The early libraries are ready, but the app's encrypted files may still be locked.
-  rm -f "$MODDIR/config/palette_applied"
-fi
-# MF-1: palette_apply can cover the master candidate; master_x10 must be the last writer.
-master_x10_apply
-
-# Gallery colour palette (17.10.7): the same X10 camera unit SDK (one classes.dex) goes into the
-# gallery's private dir, where the gallery hook replaces its SDK class loader with one over it. The
-# editor renders through the /odm shim and the basictone palette tables this script mounts, so stage
-# only while the palette chain is on; palette off (or files/jiege/no_gallery_palette in the gallery
-# data dir) leaves the stock editor. Root-owned 0444, SELinux category taken from the dir.
-gallery_want() {
-  local applied stamp
-  if [ "$1" = on ] && [ -z "$PALETTE_FAILED" ] &&
-      [ -d "$GALLERY/files" ] && [ -s "$GALLERY_JAR" ] &&
-      read -r applied stamp 2>/dev/null < "$MODDIR/config/palette_applied" &&
-      [ "$applied" = on ]; then
-    echo on
-  else
-    echo off
-  fi
-}
-stage_gallery() {
-  local owner label staged=$GALLERY_IPU/.jar.$$ ready_stage
-  if [ "$1" != on ]; then
-    rm -rf "$GALLERY_IPU"
-    return
-  fi
-  owner=$(stat -c %u "$GALLERY") || return 1
-  mkdir -p "$GALLERY_IPU" && rm -f "$GALLERY_READY" || return 1
-  if ! cmp -s "$GALLERY_JAR" "$GALLERY_SDK"; then
-    cp -f "$GALLERY_JAR" "$staged" && mv -f "$staged" "$GALLERY_SDK" ||
-      { rm -f "$staged"; return 1; }
-  fi
-  chown 0:0 "$GALLERY_SDK" &&
-    chmod 0444 "$GALLERY_SDK" &&
-    chown "$owner:$owner" "$GALLERY_IPU" && chmod 0711 "$GALLERY_IPU" || return 1
-  restorecon "$GALLERY_IPU" >/dev/null 2>&1
-  # A root-owned file gets no MLS categories from restorecon; take the directory's.
-  label=$(ls -dZ "$GALLERY_IPU" | awk '{print $1}')
-  chcon "$label" "$GALLERY_SDK" || return 1
-  ready_stage=$(mktemp "$GALLERY_IPU/.ready.XXXXXX") || return 1
-  if ! printf '1\n' > "$ready_stage" || ! chmod 0444 "$ready_stage" ||
-      ! chcon "$label" "$ready_stage" || ! mv -f "$ready_stage" "$GALLERY_READY"; then
-    rm -f "$ready_stage"
-    return 1
-  fi
-}
-if ! stage_gallery "$(gallery_want "$(palette_want)")"; then
-  rm -rf "$GALLERY_IPU"
-  echo "gallery palette staging failed" >&2
-fi
-
-# Muse colour assets are private to the camera. Stage before optional late-boot work.
-sh "$MODDIR/bin/master_color.sh" || echo "master colour staging failed" >&2
 
 # 21mm 主摄满幅·HAL 半（第七十三轮）：换镜头点 [SATSwitchRatio] 0.9186 -> 0.875。
 # post-fs-data.sh 已经先挂过一次（那时 HAL 还没起来）；这里再兜一次，顺便处理「关掉开关」的情况。
@@ -297,8 +244,6 @@ unlock_module
   master_apply "$MW"
   unlock_module
   XPAN_FAILED=
-  PALETTE_DIRTY=0
-  GAL_FAILED=
   while true; do
     # 一键还原 / 卸载写过 daemon_stop 就退出，不再重挂任何东西
     [ -f "$STOP" ] && break
@@ -307,14 +252,6 @@ unlock_module
     [ -d "$MODDIR" ] || break
     lock_module || break
     [ ! -f "$STOP" ] || { unlock_module; break; }
-    # Palette is off by default; the capture hook keys off this marker and the app data dir
-    # only shows up after the first unlock, so recreate it once CE storage is available.
-    if [ -d "$CAM_DIR" ] && [ ! -e "$CAM_DIR/jiege/palette_capture_off" ] &&
-        { [ ! -f "$MODDIR/config/palette_on" ] || [ -f "$MODDIR/config/palette_off" ]; }; then
-      mkdir -p "$CAM_DIR/jiege" 2>/dev/null
-      echo 1 > "$CAM_DIR/jiege/palette_capture_off" 2>/dev/null
-      chmod 644 "$CAM_DIR/jiege/palette_capture_off" 2>/dev/null
-    fi
     MW=$(master_want)
     MWA=$(cat "$MODDIR/config/master_applied" 2>/dev/null)
     # A failed request is retried on the next state change or reboot, not every 50 ms.
@@ -327,18 +264,18 @@ unlock_module
     HP_RECHECK=0
     POP=$( [ -f "$MODDIR/config/pop" ] && echo on || echo off )
     POPA=$(cat "$MODDIR/config/pop_applied" 2>/dev/null)
-    if [ "$POP" != "$POPA" ]; then
+    # 回执由 pop_on/off 自己写（成功 on/off，失败 failed-*）；失败后等下一次明确的状态变化或重启，
+    # 不在 50 ms 循环里反复停相机（与 master/hp 同一套失败退避）。
+    if [ "$POP" != "$POPA" ] && [ "failed-$POP" != "$POPA" ]; then
       if [ "$POP" = "on" ]; then
-        sh "$MODDIR/bin/pop_on.sh" >/dev/null 2>&1
+        sh "$MODDIR/bin/pop_on.sh" --locked >/dev/null 2>&1
       else
-        sh "$MODDIR/bin/pop_off.sh" >/dev/null 2>&1
+        sh "$MODDIR/bin/pop_off.sh" --locked >/dev/null 2>&1
       fi
-      echo "$POP" > "$MODDIR/config/pop_applied"
       # 唯一最后写者：pop_on/off.sh 内部仍会调 master_sat.sh；这里立刻让 master_x10
       # 按 master/xpan 状态补回 stock / 最小 XPAN / 旧路径，避免旧脚本成为最后写者。
       [ -x "$MODDIR/bin/master_x10.sh" ] && sh "$MODDIR/bin/master_x10.sh" apply >/dev/null 2>&1
       HP_RECHECK=1
-      PALETTE_DIRTY=1
     fi
     HP=$(hp_want)
     HPA=$(cat "$MODDIR/config/hp_applied" 2>/dev/null)
@@ -353,7 +290,6 @@ unlock_module
       [ -x "$MODDIR/bin/master_x10.sh" ] && sh "$MODDIR/bin/master_x10.sh" apply >/dev/null 2>&1
       HP_RECHECK=1
       am force-stop com.oplus.camera >/dev/null 2>&1
-      PALETTE_DIRTY=1
     fi
     # XPAN 开关（第 128 轮）：设置页只写/删 config/xpan；切 unit 配置、停相机、删模式库
     # 都由 bin/xpan.sh 做（开=重建成 24 项含 xpan，关=23 项）。放在 POP/HP 之后，
@@ -365,43 +301,8 @@ unlock_module
     if [ "$XPAN" != "$XPANA" ] && [ -z "$XPAN_FAILED" ]; then
       sh "$MODDIR/bin/xpan.sh" "$XPAN" --requested >/dev/null 2>&1 || XPAN_FAILED=$XPAN
       HP_RECHECK=1
-      PALETTE_DIRTY=1
     fi
     [ "$HP_RECHECK" != 1 ] || hp_record "$HP"
-    # A failed request is retried after the flag changes, on boot, or when another
-    # mode refreshes the shared mounts. Do not repeatedly stop the camera.
-    PAL=$(palette_want)
-    PALA=$(awk 'NR==1 { print $1 }' "$MODDIR/config/palette_applied" 2>/dev/null) || PALA=
-    [ "$PALETTE_FAILED" = "$PAL" ] || PALETTE_FAILED=
-    if [ "$PAL" = off ] || [ -d "$PALETTE_APP" ]; then
-      if [ "$PALA" != "$PAL" ] && [ "$PALA" != "failed-$PAL" ] && [ -z "$PALETTE_FAILED" ]; then
-        # Stop the camera before changing library mounts so it can load the new set.
-        if am force-stop com.oplus.camera >/dev/null 2>&1 && palette_apply; then
-          PALETTE_FAILED=
-        else
-          PALETTE_FAILED=$PAL
-        fi
-        master_x10_apply
-        PALETTE_DIRTY=0
-      elif [ "$PALETTE_DIRTY" = 1 ]; then
-        if palette_apply; then PALETTE_FAILED=; else PALETTE_FAILED=$PAL; fi
-        master_x10_apply
-        PALETTE_DIRTY=0
-      fi
-    fi
-    # Gallery SDK staging follows the palette chain and the gallery's CE data dir (absent before
-    # the first unlock). Only publish when needed, and discard an incomplete or obsolete stage.
-    GAL_WANT=$(gallery_want "$PAL")
-    [ "$GAL_FAILED" = "$GAL_WANT" ] || GAL_FAILED=
-    if [ -z "$GAL_FAILED" ]; then
-      if [ "$GAL_WANT" = on ]; then
-        if [ ! -f "$GALLERY_READY" ] || [ ! -s "$GALLERY_SDK" ]; then
-          stage_gallery on || { GAL_FAILED=on; rm -rf "$GALLERY_IPU"; }
-        fi
-      elif [ -d "$GALLERY_IPU" ]; then
-        stage_gallery off || GAL_FAILED=off
-      fi
-    fi
     unlock_module
     sleep 0.05
   done

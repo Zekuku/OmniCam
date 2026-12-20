@@ -15,9 +15,9 @@ import local.jiege.hook.common.Log;
 
 /**
  * Enables {@code com.oplus.xpan.mode.aps.parallel.support}, adds {@code "xpan"} to the camera
- * config HDR mode lists so {@code ULTRA_HDR_ENABLE} / {@code mbUltraHdrEnable} stay on, and
- * aliases {@code AlgoSwitchConfig} {@code xpan@*} entries into {@code xpan_parallel@*} with
- * HybridRaw + BasicTone + HDRTransform algo flags.
+ * config HDR mode lists, aliases {@code AlgoSwitchConfig} {@code xpan@*} entries into
+ * {@code xpan_parallel@*} with HybridRaw + BasicTone + HDRTransform algo flags, and enables
+ * Ultra HDR for XPAN captures so they carry the ProXDR gain map.
  */
 public final class XpanRawPipeline {
     private static final String TAG = "XpanRawPipeline";
@@ -66,7 +66,6 @@ public final class XpanRawPipeline {
 
     private static boolean parallelKeyLogged;
     private static boolean hdrModesLogged;
-    private static boolean ultraHdrConfigLogged;
     private static boolean decisionSegmentLogged;
     private static volatile boolean algoInjected;
 
@@ -140,10 +139,7 @@ public final class XpanRawPipeline {
                         Object parameter = XposedHelpers.callMethod(param.args[0], "getConfigureParameter");
                         Object old = XposedHelpers.callMethod(parameter, "get", ultraHdrKey);
                         XposedHelpers.callMethod(parameter, "set", ultraHdrKey, "on");
-                        if (!ultraHdrConfigLogged) {
-                            ultraHdrConfigLogged = true;
-                            Log.i(TAG, "XpanMode configure ULTRA_HDR_ENABLE " + old + " -> on");
-                        }
+                        Log.i(TAG, "XpanMode configure ULTRA_HDR_ENABLE " + old + " -> on");
                     } catch (Throwable error) {
                         Log.e(TAG, "configure ULTRA_HDR_ENABLE", error);
                     }
@@ -157,11 +153,12 @@ public final class XpanRawPipeline {
                         if (tag == null) return;
                         try {
                             boolean uhdr = XposedHelpers.getBooleanField(tag, "mbUltraHdrEnable");
+                            // The vendor's isUltHdrNotSupport check can clear the request flag.
                             if (!uhdr) {
                                 XposedHelpers.setBooleanField(tag, "mbUltraHdrEnable", true);
+                                uhdr = true;
                             }
-                            Log.i(TAG, "XpanMode.createRequestTag mbUltraHdrEnable=" + uhdr
-                                + " -> " + XposedHelpers.getBooleanField(tag, "mbUltraHdrEnable"));
+                            Log.i(TAG, "XpanMode.createRequestTag mbUltraHdrEnable=" + uhdr);
                         } catch (Throwable ignored) {
                         }
                     }

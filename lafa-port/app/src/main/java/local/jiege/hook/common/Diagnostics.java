@@ -36,7 +36,6 @@ public final class Diagnostics {
     private static String apkPath;
     private static int symbolsResolved;
     private static int symbolsMissing;
-    private static volatile String masterStock;
     private static volatile boolean filesMounted = true;
 
     private Diagnostics() {}
@@ -79,11 +78,6 @@ public final class Diagnostics {
         filesMounted = mounted;
     }
 
-    /** The camera's master filter list as laid out (MasterFilterContract stock list text). */
-    public static void setMasterStock(String text) {
-        masterStock = text;
-    }
-
     static void record(String level, String line) {
         String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.ROOT).format(new Date());
         synchronized (lock) {
@@ -123,7 +117,6 @@ public final class Diagnostics {
             state.putInt(DiagnosticsContract.KEY_PID, Process.myPid());
             state.putString(DiagnosticsContract.KEY_LOG, logText());
         }
-        state.putString(DiagnosticsContract.KEY_MASTER_STOCK, masterStock);
         state.putBoolean(DiagnosticsContract.KEY_FILES_MOUNTED, filesMounted);
         state.putString(DiagnosticsContract.KEY_PROCESS, Application.getProcessName());
         state.putString(DiagnosticsContract.KEY_MODULE_APK, Symbols.modulePath());

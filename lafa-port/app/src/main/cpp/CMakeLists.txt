@@ -15,6 +15,8 @@ add_library(jiege_native SHARED
     gr_basictone.cpp
     pop_path_remap.cpp
     natural_mode.cpp
+    natural_toning.cpp
+    natural_photo_detail.cpp
     decision_cond.cpp
     master_tree_probe.cpp
     crash_trace.cpp
@@ -22,13 +24,10 @@ add_library(jiege_native SHARED
     hasselblad_tags.cpp
     aps_probe.cpp
     unlock25mp.cpp
-    master_color.cpp
-    master_core.cpp
-    master_dt.cpp
-    master_canon.cpp
     soft_light.cpp
-    pop_glow.cpp
     pop_adjust.cpp
+    pop_front_uhdr.cpp
+    pop_lightflow_capture.cpp
     master_lut_slots.cpp)
 
 target_compile_options(jiege_native PRIVATE -O2 -fvisibility=hidden)

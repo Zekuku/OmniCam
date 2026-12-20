@@ -19,7 +19,7 @@ import device_client
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APK = os.path.join(ROOT, "lafa-port", "app", "build", "outputs", "apk", "debug", "app-debug.apk")
 SECTION = re.compile(r"Symbols: (camera|gallery): (\d+) resolved, (\d+) missing")
-APPS = [("camera", "com.oplus.camera", 312), ("gallery", "com.coloros.gallery3d", 31)]
+APPS = [("camera", "com.oplus.camera", 313), ("gallery", "com.coloros.gallery3d", 37)]
 
 
 def adb(args, check=True):

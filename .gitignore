@@ -28,3 +28,6 @@ lafa-port/inputs/stock_audio/
 lafa-port/app/src/main/assets/xpan_res/
 lafa-port/app/src/main/assets/gr_sounds/
 looks/
+*.zip
+/dist/
+lafa-port/app/src/main/assets/shutter_sounds/

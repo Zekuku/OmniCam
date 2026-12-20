@@ -149,13 +149,18 @@ def main():
             print("%-34s 读不出来：%s" % (os.path.basename(path)[:34], exc))
             problems += 1
             continue
-        f_type = str(data.get("fType", "?"))
-        bk_mode = str(data.get("bkMode", "?"))
-        iso = str(data.get("iso", "?"))
+        # POP (retroCamera) MakerNote uses the short keys fT / bM / iO / cA.
+        f_type = str(data.get("fType", data.get("fT", "?")))
+        bk_mode = str(data.get("bkMode", data.get("bM", "?")))
+        iso = str(data.get("iso", data.get("iO", "?")))
         exif = exif_fields(path)
         dz = exif.get("dz", "?")
         dz = ("%.4f" % dz).rstrip("0").rstrip(".") if isinstance(dz, float) else str(dz)
-        algo = str(data.get("algo", ""))
+        algo = data.get("algo")
+        if algo is None:
+            chain = data.get("cA")
+            algo = ",".join(chain) if isinstance(chain, list) else (chain or "")
+        algo = str(algo)
         retention = None
         if size[0] == 6144 and size[1] == 8192:
             try:

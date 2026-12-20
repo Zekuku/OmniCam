@@ -3,7 +3,6 @@
 #include <array>
 #include <cstddef>
 #include <string>
-#include "master_core.h"
 
 // Inline-hook function handed to native modules by LSPosed.
 using HookFunction = int (*)(void *target, void *replacement, void **backup);
@@ -28,6 +27,12 @@ void installApsProbe(HookFunction hook, void *handle);
 
 // Natural photo mode (natural_mode.cpp): the edited tuning json and the softening, both per photo.
 void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle);
+void onLibraryLoadedForNaturalToning(HookFunction hook, const char *name, void *handle);
+void installNaturalToning(HookFunction hook, bool sunset, bool ldr);
+void setNaturalToningOff(bool sunset, bool ldr);
+void onLibraryLoadedForNaturalPhotoDetail(HookFunction hook, const char *name, void *handle);
+void installNaturalPhotoDetail(HookFunction hook);
+void setNaturalPhotoDetail(bool tele, int soften);
 // Returns the path to open instead of the tuning json, or null for every other path.
 const char *naturalRemapPath(const char *path, char *buf, size_t n);
 
@@ -76,6 +81,10 @@ const char *unlock25mpRemapPath(const char *path, char *buf, size_t n);
 // Soft light replacement (soft_light.cpp): called for every library the camera process loads.
 void onLibraryLoadedForSoftLight(HookFunction hook, const char *name, void *handle);
 
+// Forward APS v1 LightFlow capture parameters on the verified LAFA vendor libraries.
+void onLibraryLoadedForPopLightFlow(HookFunction hook, const char *name);
+void installPopFrontUhdr(HookFunction hook);
+
 // 21mm probe (wide21_probe.cpp): logs the APS crop helpers while files/jiege/wide21e exists.
 void installWide21Probe(HookFunction hook, void *handle);
 
@@ -88,14 +97,12 @@ void installMasterTreeProbe(HookFunction hook, const char *name, void *handle);
 // the handler it replaced, so the process still dies exactly as before. Diagnostics only.
 void installCrashTrace();
 
-// POP 流光's light leak (pop_glow.cpp): composited onto the Meishe render output on both paths.
-void popGlowTexture(unsigned texture, int width, int height);
-void popGlowHostBuffer(const void *info);
 // POP adjust panel drawn by us on the preview texture (pop_adjust.cpp): light/temp/tone/vibrance.
 void popAdjustTexture(unsigned int texture, int width, int height, int internalFormat = 0, bool base = false);
 // The same look on the still's host P010 buffer (the still never goes through MsRenderHDRTexture).
 void popAdjustHostBuffer(const void *info);
-void popGlowHardwareBuffer(void *buffer);
+// POP SDR capture: open addCommonPipelines' ultra_hdr_enable gate for the injected BasicTone node.
+void installPopSdrBasicTonePatch(void *handle);
 
 // GR port: called for every library the camera process loads.
 void onLibraryLoadedForGr(HookFunction hook, const char *name, void *handle);
@@ -105,27 +112,4 @@ bool basicToneMasterFrame();
 // Master LUT slots (master_lut_slots.cpp): called for every library the camera process loads.
 void onLibraryLoadedForLutSlots(HookFunction hook, const char *name, void *handle);
 
-// Master colour (master_color.cpp).
-extern void *gAlgoInterfaceHandle;  // libAlgoInterface handle (its deps include libcamera_metadata)
-struct MasterColorCapture {
-    int cct = 0;
-    std::array<float, 9> ccm{};
-    std::string cameraId;    // physical camera of the frame
-    std::string lens;        // its scene front stage profile
-    std::array<float, 4> param{NAN, NAN, NAN, NAN};  // look parameters (mastercolor::Key::param)
-    int luxIndex = -1;
-    bool luxBlend = false;
-    std::string look = "hncs";
-    float exposureEv = 0;
-    float toneWeight = 1;    // blend mode weights 0..1; 1 / 1 = replacement
-    float colourWeight = 1;
-    std::array<float, 3> density{1, 1, 1};
-};
-// Master colour selected in the module UI: false = stock master LMT, else look = hncs / lumix_* / film_*,
-// with the exposure compensation (EV) on top of the engine's default exposure and, in blend mode, how much of
-// the look replaces the stock tone and colour (0..1, 1 / 1 = plain replacement).
-bool masterColorLook(std::string &look, float &exposureEv, float &toneWeight, float &colourWeight, std::array<float, 3> &density, std::array<float, 4> &param);
-bool masterColorCaptureInfo(void *frame, int cctFromParams, MasterColorCapture &out);
-std::string masterColorCaptureDir(const MasterColorCapture &capture, int width, int height);
-void masterColorPreparePath(const char *path);
-const char *masterColorRemapPath(const char *path, char *buf, size_t n);
+

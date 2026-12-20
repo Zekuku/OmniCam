@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dump camera_unit_feature_config.protobuf to text: mode -> feature list."""
 import sys
-sys.path.insert(0, "~/OmniCam/tools")
+sys.path.insert(0, "/home/zeku/DSHWorkspace/OmniCam/tools")
 import feature_config as fc
 
 def pool_str(pool, i):

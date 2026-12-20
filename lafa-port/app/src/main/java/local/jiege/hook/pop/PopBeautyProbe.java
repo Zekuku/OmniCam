@@ -11,18 +11,25 @@ import java.util.Set;
 import local.jiege.hook.common.Log;
 
 /**
- * POP beauty entry experiment. The marker gates installation, so disabled sessions install no
- * preview hooks. Keeps the vendor retro key tables and state values unchanged. In particular,
- * tiny-screen and custom-back-camera tables do not support retro on this firmware and must not
- * be enabled by the entry experiment. No capture algorithm switches are overridden.
+ * POP beauty entry: the vendor's own retro beauty keys and panel, enabled by answering the mode's
+ * beauty support bits. Installed for every camera session (Zeku, 2026-12-19, chose to expose it by
+ * default); keeps the vendor retro key tables and state values unchanged. In particular, tiny-screen
+ * and custom-back-camera tables do not support retro on this firmware and must not be enabled here.
+ * No capture algorithm switches are overridden; a beauty capture keeps the stock 12.5M size
+ * (PopHighPixel forces it), so beauty and the 26MP path stay mutually exclusive.
  *
- * Pending device acceptance of retro storage and capture output before enabling by default.
+ * The 424 BeautyModel already maps retroCamera to its own retro keys (pref_retro_face_beauty_state,
+ * key_beauty_custom_retro_*); it must not be rewritten to "common", because that changes the
+ * mode-scoped storage lookup rather than providing a missing alias.
+ *
+ * Entry, panel, storage and capture output were accepted on 7.006.424 (2026-12-19); smoothing is
+ * weak at the default level and still listed as unknown in the item report.
  */
 public final class PopBeautyProbe {
     private static final String TAG = "PopBeauty";
     private static final Set<Class<?>> HOOKED = Collections.synchronizedSet(new HashSet<>());
+    private static final Set<String> ANSWERED = Collections.synchronizedSet(new HashSet<>());
     private static final File ROOT = new File("/data/user/0/com.oplus.camera/files/jiege");
-    private static final File ENTRY_MARKER = new File(ROOT, "pop_beauty_force_support");
     /** Read-only front POP request probe; disabled unless this marker exists. */
     private static final File FRONT_PROBE = new File(ROOT, "pop_beauty_front_probe");
     private static String lastFrontState;
@@ -30,7 +37,6 @@ public final class PopBeautyProbe {
     private PopBeautyProbe() {}
 
     public static void installCamera(ClassLoader loader) {
-        if (!ENTRY_MARKER.exists()) return;
         Class<?> base = XposedHelpers.findClass("com.oplus.camera.module.BaseMode", loader);
         XposedBridge.hookAllConstructors(base, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -41,8 +47,12 @@ public final class PopBeautyProbe {
                 }
             }
         });
-        installFrontRequestProbe(loader);
-        Log.i(TAG, "retro entry enabled; vendor retro storage retained; capture algorithms unchanged");
+        // The front probe is a separate experiment for item 4; installing it only when its marker
+        // exists keeps the entry experiment to one marker and avoids a preview hook it never uses.
+        final boolean frontProbe = FRONT_PROBE.exists();
+        if (frontProbe) installFrontRequestProbe(loader);
+        Log.i(TAG, "retro entry enabled; frontProbe=" + frontProbe
+            + "; vendor retro storage retained; capture algorithms unchanged");
     }
 
     /**
@@ -105,6 +115,9 @@ public final class PopBeautyProbe {
                     }
                     if ("retroCamera".equals(XposedHelpers.callMethod(param.thisObject, "getCurrentModeName"))) {
                         param.setResult(answer);
+                        if (ANSWERED.add(key + "=" + answer)) {
+                            Log.i(TAG, "retro support " + key + "=" + answer);
+                        }
                     }
                 }
             });

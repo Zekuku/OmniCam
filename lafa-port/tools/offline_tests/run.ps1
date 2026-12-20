@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-# Offline tests for the filter catalogs, group injection and preset selection (plain JVM).
+# Offline tests for the normal filter catalog and group injection (plain JVM).
 $project = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $sdk = (Get-Content (Join-Path $project 'local.properties') | Where-Object { $_ -like 'sdk.dir=*' }) -replace '^sdk.dir=', ''
 $android = Get-ChildItem (Join-Path $sdk 'platforms') -Directory | Sort-Object { [int]($_.Name -replace '\D', '') } -Descending |
@@ -30,28 +30,14 @@ $kotlin = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle/caches/modules-2/fi
     Where-Object { $_.Name -notlike '*sources*' } | Select-Object -First 1
 if (-not $kotlin) { throw 'kotlin-stdlib not in the Gradle cache' }
 $xposed = "$xposed;$(Join-Path $out 'classes.jar');$($kotlin.FullName)"
-$sources += @(Get-ChildItem (Join-Path $project 'app/src/main/java/local/jiege/lut') -Filter *.java | ForEach-Object FullName)
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/MasterFilterContract.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/MasterFilterStore.java')
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/ModuleSettings.java')
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/watermark/JpegModelPatcher.java')
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/ModelPresets.java')
-$sources += (Join-Path $PSScriptRoot 'MasterLooksOfflineTest.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/MasterLooks.java')
-$sources += (Join-Path $PSScriptRoot 'StoreOfflineTest.java')
 $sources += (Join-Path $PSScriptRoot 'FiltersOfflineTest.java')
 $sources += (Join-Path $PSScriptRoot 'JpegModelPatcherOfflineTest.java')
-$sources += (Join-Path $PSScriptRoot 'LutBakerOfflineTest.java')
 & javac -encoding UTF-8 -d $out -cp "$out;$xposed;$android" $sources
 if ($LASTEXITCODE -ne 0) { throw 'offline test compile failed' }
 & java '-Dfile.encoding=UTF-8' -cp "$out;$xposed;$android" FiltersOfflineTest
 if ($LASTEXITCODE -ne 0) { throw 'offline tests failed' }
 & java '-Dfile.encoding=UTF-8' -cp "$out;$xposed;$android" JpegModelPatcherOfflineTest
 if ($LASTEXITCODE -ne 0) { throw 'JPEG model tests failed' }
-& java '-Dfile.encoding=UTF-8' -cp "$out;$xposed;$android" LutBakerOfflineTest $project
-if ($LASTEXITCODE -ne 0) { throw 'LUT baker parity test failed' }
-& java '-Dfile.encoding=UTF-8' -cp "$out;$xposed;$android" StoreOfflineTest $project
-if ($LASTEXITCODE -ne 0) { throw 'store tests failed' }
-
-& java -cp $out MasterLooksOfflineTest
-if ($LASTEXITCODE -ne 0) { throw "master colour tests failed" }

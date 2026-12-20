@@ -17,8 +17,4 @@ if [ -f "$MODDIR/config/enable_next_boot" ]; then
 fi
 [ -f "$MODDIR/config/daemon_stop" ] && exit 0
 
-# Palette (X9U/QTI) library binds early: the shim + X9/X10 backends + libAlgoInterface
-# must be in place before the camera app loads them. Configs/basictone follow in service.sh.
-[ -x "$MODDIR/bin/palette.sh" ] && sh "$MODDIR/bin/palette.sh" libs >/dev/null 2>&1
-
 sh "$MODDIR/bin/wide21.sh" auto >/dev/null 2>&1

@@ -47,26 +47,28 @@ public final class MasterHdrDomain {
     private MasterHdrDomain() {}
 
     public static void installCamera(ClassLoader classLoader) {
-        // 1) 只读探针 + 曲线记录：gl.o.p(true, curve) 是「把 1D 曲线交给渲染器」的最后一步。
+        // 1) 只读探针 + 曲线记录：gl.q.q(true, curve) 是「把 1D 曲线交给渲染器」的最后一步。
+        //    7.006.424：真正的渲染器从 com.oplus.camera.common.gl.o 搬到 ...gl.q（同名 gl.o 已是
+        //    2 方法的小诱饵类），p -> q、v -> w。
         Log.guard(TAG, "preview hdr curve probe", () -> {
-            Class<?> gl = XposedHelpers.findClassIfExists("com.oplus.camera.common.gl.o", classLoader);
+            Class<?> gl = XposedHelpers.findClassIfExists("com.oplus.camera.common.gl.q", classLoader);
             if (gl == null) return;
             try {
-                XposedHelpers.findAndHookMethod(gl, "p", boolean.class, float[].class,
+                XposedHelpers.findAndHookMethod(gl, "q", boolean.class, float[].class,
                     new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam param) {
                             if (param.args.length < 2) return;
                             if (!Boolean.TRUE.equals(param.args[0])) return;
                             if (!(param.args[1] instanceof float[])) return;
-                            remember((float[]) param.args[1], "gl.p");
+                            remember((float[]) param.args[1], "gl.q");
                         }
                     });
             } catch (Throwable error) {
-                Log.e(TAG, "hook gl.p", error);
+                Log.e(TAG, "hook gl.q", error);
             }
             // 组合 3D 表上传：记录 lutSize / 表长 / 灰阶采样（用于核对编码域）。
             try {
-                XposedHelpers.findAndHookMethod(gl, "v", float[].class, int.class, boolean.class,
+                XposedHelpers.findAndHookMethod(gl, "w", float[].class, int.class, boolean.class,
                     new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam param) {
                             if (param.args.length < 3) return;
@@ -78,18 +80,20 @@ public final class MasterHdrDomain {
                         }
                     });
             } catch (Throwable error) {
-                Log.e(TAG, "hook gl.v", error);
+                Log.e(TAG, "hook gl.w", error);
             }
         });
 
         // 2) 补曲线：zf.u.getHdrTransformData() 是 bo.g.e 决定要不要开 uNeedHdrTransform 的地方。
         Log.guard(TAG, "hdr transform data", () -> {
-            Class<?> impl = XposedHelpers.findClassIfExists("zf.u", classLoader);
+            // 7.006.424: zf.u -> cg.p, p9.c -> t9.c; getHdrTransformData keeps its name and now
+            // returns t9.c (same ([F[F) constructor / a() accessor).
+            Class<?> impl = XposedHelpers.findClassIfExists("cg.p", classLoader);
             if (impl == null) {
-                Log.i(TAG, "zf.u not found");
+                Log.i(TAG, "cg.p not found");
                 return;
             }
-            Class<?> data = XposedHelpers.findClassIfExists("p9.c", classLoader);
+            Class<?> data = XposedHelpers.findClassIfExists("t9.c", classLoader);
             try {
                 XposedHelpers.findAndHookMethod(impl, "getHdrTransformData", new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam param) {

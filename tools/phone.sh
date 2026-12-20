@@ -21,7 +21,16 @@ OmniCam 相机前台租约（多窗口共用一台手机）
 只读命令（ls/cat/grep/logcat/dumpsys/pull/md5sum/ps/mount 查看）：
   tools/phone.sh adb shell ls -l /sdcard           # 白名单只读，不借租约
   tools/phone.sh relabel-file <清单内精确文件> vendor-bind  # 单文件修标签，要租约
+  tools/phone.sh relabel-file <模块偏好镜像> lsposed-file   # 模块 prefs 标签，要租约
   tools/phone.sh restore-file /data/user/0/com.oplus.camera/files/<路径>  # 单文件恢复标签，要租约
+
+POP 标记（M4 唯一变量：files/jiege 下 marker 文件在不在；名字固定白名单，要租约）：
+  tools/phone.sh marker pop_base_filter on        # 开（touch）
+  tools/phone.sh marker pop_base_filter off       # 关（rm -f；对不存在的文件也返回 0，幂等）
+  tools/phone.sh marker list                      # 列出白名单 20 个名字（只读，不借租约）
+  tools/phone.sh marker status                    # 列出 jiege 目录实际存在哪些 + 标签（只读）
+  # 翻完 marker 必须 force-stop 重开相机才生效（PopGate/PopBaseFilter 都在安装时读一次）。
+  # 参数只接受 0 或 2 个：多给 --check 之类会直接报用法错误，不会被吞掉。
 
 相机前台（点屏/开停相机/装 APK/改配置）：
   tools/phone.sh acquire --purpose "大师效果 A/B"
@@ -39,6 +48,16 @@ OmniCam 相机前台租约（多窗口共用一台手机）
   tools/phone.sh ui                    # 列出控件和中心坐标
   tools/phone.sh ui --grep 快门         # 关键字过滤（text/desc/id）
   tools/phone.sh ui --tap 快门          # 唯一匹配才点（要持租约）
+
+改模块 App 开关（不打开设置页，自动借还租约）：
+  tools/phone.sh setting --list [--grep TEXT]   # 看 key / 类型 / 当前值（只读）
+  tools/phone.sh setting --get <key>            # 看一个值（只读）
+  tools/phone.sh setting <key> <value>          # 改；写镜像并停相机
+  tools/phone.sh setting <key> <value> --dry-run
+  # hp/xpan/pop/master 四个特殊开关会自动做对应模块动作；其余只写设置。
+
+刷模块 zip（只接受项目模块 zip；校验后 ksud 暂存到 modules_update，重启生效）：
+  tools/phone.sh module-install <zip 路径>       # 自动借还租约，不会自动重启
 
 固定模块脚本仍会识别为相机操作；未知/递归/广域命令一律拒绝，不能加 --camera 绕过。
 
@@ -454,6 +473,146 @@ cmd_force_stop() {
   gateway_run --execute adb shell am force-stop "$CAMERA"
 }
 
+cmd_marker() {
+  local name="${1:-}" state="${2:-}"
+  # 参数个数必须先卡死：只取 $1/$2 会把 --check 之类的多余参数悄悄吞掉，
+  # 于是"干跑"变成一次真实设备写入（独立审查 MUST-1）。
+  if [ "$name" = "list" ]; then
+    [ "$#" -eq 1 ] || { echo "用法：tools/phone.sh marker list（不接受额外参数）" >&2; exit 2; }
+    python3 -c 'import importlib.util, sys
+spec = importlib.util.spec_from_file_location("device_gateway", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules["device_gateway"] = m
+spec.loader.exec_module(m)
+print("\n".join(sorted(m.MARKERS)))' "$GATEWAY"
+    return $?
+  fi
+  if [ "$name" = "status" ]; then
+    # 只读：列出 jiege 目录下所有 marker 的存在情况与标签。免租约。
+    [ "$#" -eq 1 ] || { echo "用法：tools/phone.sh marker status（不接受额外参数）" >&2; exit 2; }
+    gateway_run --execute adb shell su -c "ls -lnZ /data/user/0/com.oplus.camera/files/jiege"
+    return $?
+  fi
+  [ "$#" -eq 2 ] || {
+    echo "用法：tools/phone.sh marker <名字> on|off（或 marker list / marker status）" >&2
+    exit 2
+  }
+  ensure_owner || exit $?
+  exec 8>"$CMD_LOCK"
+  flock -w 60 8 || { echo "手机命令忙（另一个 adb 正在跑），稍后再试" >&2; exit 1; }
+  ensure_owner || exit $?
+  touch_camera_lease
+  gateway_run --execute marker "$name" "$state"
+  case "$name" in
+    no_pop) echo "注意：no_pop 只在下一次装机/重开时生效，现在补一条 tools/phone.sh force-stop 才会立刻断掉 POP。" >&2 ;;
+  esac
+}
+
+cmd_setting() {
+  local readonly=0
+  case "\${1:-}" in
+    --list|--get|-h|--help) readonly=1 ;;
+  esac
+  if [ "$#" -eq 3 ] && [ "$3" = "--dry-run" ]; then
+    readonly=1
+  fi
+  if [ "$#" -lt 2 ]; then
+    readonly=1
+  fi
+  if [ "$readonly" = 1 ]; then
+    python3 "$ROOT/tools/module_setting.py" "$@"
+    return $?
+  fi
+  # 子进程里的 phone.sh 也必须是同一个租约 owner（没有 DSH_SESSION_ID 时靠它）。
+  local owner
+  owner="$(owner_id)"
+  export OMNICAM_OWNER="$owner"
+  LEASE_CREATED=0
+  load_lease
+  if [ "$LEASE_EXISTS" = 1 ] && [ "${EXPIRES:-0}" -gt "$(now)" ] && [ "$OWNER" = "$(owner_id)" ]; then
+    LEASE_CREATED=0
+  else
+    cmd_acquire --mode camera --purpose "改模块设置" || exit $?
+    LEASE_CREATED=1
+  fi
+  cleanup_setting() {
+    local st=$?
+    if [ "$LEASE_CREATED" = 1 ]; then
+      cmd_release --quiet >/dev/null 2>&1 || true
+    fi
+    exit "$st"
+  }
+  trap cleanup_setting EXIT
+  python3 "$ROOT/tools/module_setting.py" "$@"
+}
+
+cmd_module_prefs_replace() {
+  [ "$#" -eq 2 ] || {
+    echo "用法：tools/phone.sh module-prefs-replace <镜像路径> <临时文件>" >&2
+    exit 2
+  }
+  ensure_owner || exit $?
+  exec 8>"$CMD_LOCK"
+  flock -w 60 8 || { echo "手机命令忙（另一个 adb 正在跑），稍后再试" >&2; exit 1; }
+  ensure_owner || exit $?
+  touch_camera_lease
+  gateway_run --execute module-prefs-replace "$1" "$2"
+}
+
+cmd_module_flag() {
+  [ "$#" -eq 2 ] || {
+    echo "用法：tools/phone.sh module-flag <hp|xpan> <on|off>" >&2
+    exit 2
+  }
+  ensure_owner || exit $?
+  exec 8>"$CMD_LOCK"
+  flock -w 60 8 || { echo "手机命令忙（另一个 adb 正在跑），稍后再试" >&2; exit 1; }
+  ensure_owner || exit $?
+  touch_camera_lease
+  gateway_run --execute module-flag "$1" "$2"
+}
+
+cmd_module_install() {
+  [ "$#" -eq 1 ] || {
+    echo "用法：tools/phone.sh module-install <zip 路径>" >&2
+    exit 2
+  }
+  # 子进程里的 phone.sh 也必须是同一个租约 owner（没有 DSH_SESSION_ID 时靠它）。
+  local owner
+  owner="$(owner_id)"
+  export OMNICAM_OWNER="$owner"
+  LEASE_CREATED=0
+  load_lease
+  if [ "$LEASE_EXISTS" = 1 ] && [ "${EXPIRES:-0}" -gt "$(now)" ] && [ "$OWNER" = "$(owner_id)" ]; then
+    LEASE_CREATED=0
+  else
+    cmd_acquire --mode camera --purpose "刷模块 zip" || exit $?
+    LEASE_CREATED=1
+  fi
+  cleanup_module_install() {
+    local st=$?
+    if [ "$LEASE_CREATED" = 1 ]; then
+      cmd_release --quiet >/dev/null 2>&1 || true
+    fi
+    exit "$st"
+  }
+  trap cleanup_module_install EXIT
+  python3 "$ROOT/tools/module_install.py" "$1"
+}
+
+cmd_module_install_apply() {
+  [ "$#" -eq 2 ] || {
+    echo "用法：tools/phone.sh module-install-apply <远端 zip> <sha256>" >&2
+    exit 2
+  }
+  ensure_owner || exit $?
+  exec 8>"$CMD_LOCK"
+  flock -w 60 8 || { echo "手机命令忙（另一个 adb 正在跑），稍后再试" >&2; exit 1; }
+  ensure_owner || exit $?
+  touch_camera_lease
+  gateway_run --execute module-install "$1" "$2"
+}
+
 cmd_run() {
   local mode="shot" minutes="" purpose="临时任务"
   while [ "$#" -gt 0 ]; do
@@ -568,6 +727,12 @@ case "${1:-status}" in
   ui) shift; exec "$ROOT/tools/ui.py" "$@" ;;
   adb) shift; cmd_adb "$@" ;;
   relabel-file|restore-file) cmd_relabel "$@" ;;
+  marker) shift; cmd_marker "$@" ;;
+  setting) shift; cmd_setting "$@" ;;
+  module-prefs-replace) shift; cmd_module_prefs_replace "$@" ;;
+  module-flag) shift; cmd_module_flag "$@" ;;
+  module-install) shift; cmd_module_install "$@" ;;
+  module-install-apply) shift; cmd_module_install_apply "$@" ;;
   force-stop) shift; cmd_force_stop "$@" ;;
   help|-h|--help) usage ;;
   *) echo "未知命令：$1" >&2; usage; exit 2 ;;

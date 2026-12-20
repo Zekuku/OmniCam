@@ -9,12 +9,16 @@
 > **不改 APK，不写分区。** 设置应用是 LSPosed 模块，在相机、相册、系统框架进程里改行为；
 > KernelSU 模块用 bind mount 把配置、色表、资源送进 `/odm`。停用模块再重启，就是完整原厂状态。
 
+## 1.4.0
+
+APK 与 KernelSU 模块的版本均为 1.4.0。前置 POP Ultra HDR 恢复色温、色调、自然饱和度和光感，真机验收保留 3072×4096 竖图和可解码的 1536×2048 增益图。后置 POP 鱼眼、非 4:3 取景和实况处理也已更新。使用下方的编译与素材准备步骤构建。
+
 ## 两块组成
 
 | 目录 | 是什么 | 产物 |
 |---|---|---|
 | `lafa-port/` | 设置应用（LSPosed 模块），Kotlin / Java + C++（CMake） | `app-debug.apk` / `app-release.apk` |
-| `module/lafa_look/` | KernelSU 模块，开机把配置、滤镜、贴图挂进相机 | `OmniCam Hydrogen.zip` |
+| `module/lafa_look/` | KernelSU 模块，开机把配置、滤镜、贴图挂进相机 | `OmniCam-1.4.0.zip` |
 
 前置条件：手机已 root（KernelSU）、已装 LSPosed、ADB 可用。没有这些，代码能编译，但效果验证不了。
 
@@ -80,7 +84,7 @@ export ANDROID_HOME=~/Android/Sdk     # 或在 local.properties 里写 sdk.dir=.
 ### 3. 打包 KernelSU 模块
 
 ```bash
-python3 tools/pack_module.py
+python3 tools/pack_module.py --output OmniCam-1.4.0.zip
 ```
 
 这一步**不能开箱即跑通**：它需要 `module/lafa_look/payload/`（从原厂相机提取的资源）和同级的

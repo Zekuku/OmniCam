@@ -132,7 +132,7 @@ public final class LiveMode {
                         if (System.currentTimeMillis() - lastWriteAt > 2500) {
                             if (key == null) {
                                 key = XposedHelpers.callStaticMethod(
-                                        XposedHelpers.findClass("cb.a", loader), "b", MODE_KEY);
+                                        XposedHelpers.findClass("gb.a", loader), "b", MODE_KEY);
                             }
                             Object manager = XposedHelpers.callStaticMethod(
                                     XposedHelpers.findClass(

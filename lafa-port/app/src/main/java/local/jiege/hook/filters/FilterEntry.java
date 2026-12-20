@@ -1,35 +1,22 @@
 package local.jiege.hook.filters;
 
 /**
- * One filter this module adds to a filter scope (normal or master). Entries of different scopes
- * are independent: the same filter type may be listed in both, each with its own position,
- * on/off state and label.
+ * One filter this module adds to the normal filter scope, in display order. Identity: an entry is
+ * identified by its filter type ({@link #id}), which never changes.
  */
 public final class FilterEntry {
     /** Where the LUT comes from. */
     public enum Source {
-        /** Stock camera LUT that older lists showed (/odm/etc/camera/filters_lut). */
-        STOCK_RESTORED,
-        /** LUT shipped in the KSU module payload (meishe_lut). */
-        MODULE_LUT,
         /** X10 filter (清透/琥珀): module LUT with its own X10 capture filter ID and palette. */
         X10_PORT,
-        /** LUT the user imported in the settings app (MasterConfig), synced to the camera's data. */
-        IMPORTED,
     }
 
     /**
      * Series shown with the filter ("类别-名称" in the settings app) and on its white label card.
-     * Stock filters are PRESET and get no label card.
+     * X10 filters are PRESET and get no label card.
      */
     public enum Category {
-        PRESET("预置滤镜", null),
-        CLASSIC("旧版经典", "旧版经典"),
-        FUJI("富士滤镜", "富士滤镜"),
-        LEICA("徕卡风格", "徕卡风格"),
-        RICOH("理光滤镜", "理光滤镜"),
-        FILM("胶片模拟", "胶片模拟"),
-        IMPORTED("导入滤镜", "导入滤镜");
+        PRESET("预置滤镜", null);
 
         public final String displayName;
         /** White label card text, or null for the camera's own card. */
@@ -67,7 +54,7 @@ public final class FilterEntry {
      * every scope listing a type must agree on this.
      */
     public final String captureIdFrom;
-    /** Shown by default; the user's layout may override it. */
+    /** Shown by default. */
     public final boolean enabled;
 
     public FilterEntry(String id, String nameResource, String title, Category category, Source source,

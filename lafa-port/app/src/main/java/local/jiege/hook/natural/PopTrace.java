@@ -61,7 +61,9 @@ final class PopTrace {
     // ---------------------------------------------------------------- zf.u (EffectProcessImpl)
 
     private static void hookProcessor(ClassLoader classLoader) throws Throwable {
-        Class<?> impl = XposedHelpers.findClass("zf.u", classLoader);
+        // 7.006.424 renamed EffectProcessImpl: zf.u -> cg.p (same interface, all 41 fields and
+        // 132 method names carried over; see artifacts/pop-port/round8-m4b/m47/classmap.md).
+        Class<?> impl = XposedHelpers.findClass("cg.p", classLoader);
         XposedBridge.hookAllConstructors(impl, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 processor = param.thisObject;
@@ -186,21 +188,23 @@ final class PopTrace {
 
     // ------------------------------------------------------- AbstractFilterSdk (Ipu / Anc engine)
 
-    private static void hookSdk(ClassLoader classLoader) throws Throwable {
-        Class<?> type = XposedHelpers.findClass("com.oplus.camera.filter.AbstractFilterSdk", classLoader);
-        // IpuFilterSdk / AncFilterSdk override these, so the base-class hooks never fire: hook the
-        // real implementations too (this was the reason the first trace showed no "sdk" lines).
-        Class<?> ipu = XposedHelpers.findClass("com.oplus.camera.filter.ipu.IpuFilterSdk", classLoader);
-        safeHook(ipu, "drawFrame", new Before(1000) {
-            @Override protected String describe(MethodHookParam param) {
-                return "ipu drawFrame " + ipuState(param.thisObject);
-            }
-        });
-        safeHook(ipu, "drawFrameWithVignette", new Before(1000) {
-            @Override protected String describe(MethodHookParam param) {
-                return "ipu drawFrameWithVignette " + ipuState(param.thisObject);
-            }
-        });
+    private static void hookSdk(ClassLoader classLoader) {
+        // AbstractFilterSdk declares init / drawFrame / drawFrameWithVignette abstract, so Xposed
+        // refuses to hook them ("Cannot hook abstract methods") and the base-class hooks never
+        // fired. 7.006.424 has exactly two concrete engines; hook both of them and let kind()
+        // name the one a frame actually went through.
+        sdkEngine(classLoader, "com.oplus.camera.filter.ipu.IpuFilterSdk", true);
+        sdkEngine(classLoader, "com.oplus.camera.filter.anc.AncFilterSdk", false);
+    }
+
+    private static void sdkEngine(ClassLoader classLoader, String name, boolean detail) {
+        Class<?> type;
+        try {
+            type = XposedHelpers.findClass(name, classLoader);
+        } catch (Throwable missing) {
+            Log.e(TAG, "filter sdk " + name + " unavailable", missing);
+            return;
+        }
         safeHook(type, "init", new After() {
             @Override protected String describe(MethodHookParam param) {
                 return "sdk " + kind(param.thisObject) + " init " + join(param.args) + " inited="
@@ -219,24 +223,30 @@ final class PopTrace {
         });
         safeHook(type, "drawFrame", new Before(1000) {
             @Override protected String describe(MethodHookParam param) {
-                return "sdk " + kind(param.thisObject) + " drawFrame " + sdkState(param.thisObject);
+                return "ipu drawFrame " + (detail ? ipuState(param.thisObject) : sdkState(param.thisObject));
             }
         });
         safeHook(type, "drawFrameWithVignette", new Before(1000) {
             @Override protected String describe(MethodHookParam param) {
-                return "sdk " + kind(param.thisObject) + " drawFrameWithVignette "
-                    + sdkState(param.thisObject);
+                return "ipu drawFrameWithVignette "
+                    + (detail ? ipuState(param.thisObject) : sdkState(param.thisObject));
             }
         });
     }
 
     private static void hookPreviewUi(ClassLoader classLoader) throws Throwable {
-        Class<?> type = XposedHelpers.findClass("tq.b1", classLoader);
-        safeHook(type, "Ph", new After(1000) {
-            @Override protected String describe(MethodHookParam param) {
-                return "CameraPreviewUI.Ph -> " + param.getResult();
-            }
-        });
+        // tq.b1 is still a 7.006.120 name and is not mapped yet; keep it optional so the renderer
+        // hooks below still install (a missing class used to abort this whole group).
+        try {
+            Class<?> type = XposedHelpers.findClass("tq.b1", classLoader);
+            safeHook(type, "Ph", new After(1000) {
+                @Override protected String describe(MethodHookParam param) {
+                    return "CameraPreviewUI.Ph -> " + param.getResult();
+                }
+            });
+        } catch (Throwable missing) {
+            Log.optional(TAG, "preview ui tq.b1", missing);
+        }
         // co.l (PreviewRenderer) job queue: E0 tries to run a job inline, D0 queues it.
         Class<?> renderer = XposedHelpers.findClass("co.l", classLoader);
         safeHook(renderer, "E0", new After() {
@@ -459,7 +469,8 @@ final class PopTrace {
     private static void hookLivePhoto(ClassLoader classLoader) throws Throwable {
         // Encoder side: q8 prepares the video codec from a MediaFormat, so its width/height decide
         // the clip size. Log it next to the pipeline's own idea of the size (mh.b0 / oh.n3).
-        Class<?> encoder = XposedHelpers.findClass("mh.b0", classLoader);
+        // 7.006.424: mh.b0 -> qh.y (the clip encoder; q8/w8/v8 and the X0/Y0 sizes kept their names).
+        Class<?> encoder = XposedHelpers.findClass("qh.y", classLoader);
         // Experiment (marker files/jiege/pop_live): the clip codec is prepared with a size that does
         // not match the preview for some filters (Inst: 1920x1680 vs preview 1920x1440), and then no
         // frame ever reaches the muxer. Force the codec to the preview size of this session.
@@ -504,7 +515,8 @@ final class PopTrace {
             }
         });
         // Frames that reach the video renderer, per capture.
-        Class<?> pipeline = XposedHelpers.findClass("oh.n3", classLoader);
+        // 7.006.424: oh.n3 -> sh.j3 (video pipeline).
+        Class<?> pipeline = XposedHelpers.findClass("sh.j3", classLoader);
         safeHook(pipeline, "E", new After(0) {
             @Override protected String describe(MethodHookParam param) {
                 pipelineFrames++;
@@ -517,7 +529,9 @@ final class PopTrace {
             }
         });
 
-        Class<?> processor = XposedHelpers.findClass("oh.d4", classLoader);
+        // 7.006.424: oh.d4 -> sh.e4 (video processor); W7/d8/h8 kept their names, the per-frame
+        // counter n0(Ljh/c;)V became Y(Lnh/c;)V.
+        Class<?> processor = XposedHelpers.findClass("sh.e4", classLoader);
         safeHook(processor, "W7", new After(0) {
             @Override protected String describe(MethodHookParam param) {
                 liveFrames = 0;
@@ -526,7 +540,7 @@ final class PopTrace {
                 return "live start " + kind(param.args[0]);
             }
         });
-        safeHook(processor, "n0", new After(0) {
+        safeHook(processor, "Y", new After(0) {
             @Override protected String describe(MethodHookParam param) {
                 liveFrames++;
                 return null;
@@ -578,7 +592,9 @@ final class PopTrace {
         //   -> VideoEffectPipeline.init outputWidth/Height
         // so rewriting Q0 before oh.e2 is constructed fixes encoder and renderer together (editing
         // only the MediaFormat is what produced the all-zero-frame experiment in round 17).
-        Class<?> e2Class = XposedHelpers.findClass("oh.e2", classLoader);
+        // 7.006.424: oh.e2 -> sh.w1 (live session). Same 38 fields; the presenter is sh.r1 and the
+        // clip target size lives in S0 (the old Q0, see classmap.md §二-4).
+        Class<?> e2Class = XposedHelpers.findClass("sh.w1", classLoader);
         XposedBridge.hookAllConstructors(e2Class, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 try {
@@ -586,7 +602,7 @@ final class PopTrace {
                     for (Object arg : param.args) {
                         if (arg == null) continue;
                         try {
-                            XposedHelpers.findField(arg.getClass(), "Q0");
+                            XposedHelpers.findField(arg.getClass(), "S0");
                             presenter = arg;
                         } catch (Throwable ignored) {
                             // not the presenter
@@ -595,7 +611,7 @@ final class PopTrace {
                     if (presenter == null) return;
                     if (vendorFrame != null && vendorFrame.exists()) return;
                     Object mode = call(presenter, "getCameraMode");
-                    Object size = field(presenter, "Q0");
+                    Object size = field(presenter, "S0");
                     if (!"retroCamera".equals(mode) || !(size instanceof android.util.Size)) return;
                     android.util.Size current = (android.util.Size) size;
                     int shortSide = Math.min(current.getWidth(), current.getHeight());
@@ -606,7 +622,7 @@ final class PopTrace {
                         ? new android.util.Size(shortSide, targetLong)
                         : new android.util.Size(targetLong, shortSide);
                     if (fixed.equals(current)) return;
-                    XposedHelpers.setObjectField(presenter, "Q0", fixed);
+                    XposedHelpers.setObjectField(presenter, "S0", fixed);
                     Log.i(TAG, "POP livephoto video size " + current + " -> " + fixed + " (4:3)");
                 } catch (Throwable error) {
                     Log.e(TAG, "POP livephoto video size fix failed", error);
@@ -617,7 +633,7 @@ final class PopTrace {
         // POP: no normal camera watermark baked into the live clip. mh.b0.<init> already compares
         // the mode name ("retroCamera") before computing the flag through pl.b.r(), so clearing U0
         // after construction only affects POP.
-        Class<?> encoderClass = XposedHelpers.findClass("mh.b0", classLoader);
+        Class<?> encoderClass = XposedHelpers.findClass("qh.y", classLoader);
         XposedBridge.hookAllConstructors(encoderClass, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 String mode = null;
@@ -640,10 +656,12 @@ final class PopTrace {
 
         // The livephoto clip must keep the still's 4:3 canvas: oh.y1.H1 expands it through
         // WatermarkProcessUnit.calculateFinalSize() with the watermark JSON, which POP never draws.
-        Class<?> livephotoClass = XposedHelpers.findClass("oh.y1", classLoader);
+        // 7.006.424: oh.y1 -> sh.r1 (live presenter).
+        Class<?> livephotoClass = XposedHelpers.findClass("sh.r1", classLoader);
         Class<?> watermarkUnit = XposedHelpers.findClass(
             "com.oplus.ocs.camera.ipuapi.process.watermark.WatermarkProcessUnit", classLoader);
-        XposedBridge.hookAllMethods(livephotoClass, "H1", new XC_MethodHook() {
+        // 424 renamed H1 -> J1 and added a boolean parameter.
+        XposedBridge.hookAllMethods(livephotoClass, "J1", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 popSize.set("retroCamera".equals(String.valueOf(call(param.thisObject, "getCameraMode"))));
             }
@@ -654,15 +672,21 @@ final class PopTrace {
                 if (!pop) return;
                 Object result = param.getResult();
                 if (!(result instanceof Object[])) return;
+                // Experiment (POP + real filter): with the base filter the clip encoder gets
+                // COLOR_FormatYUV420Flexible (buffer input, the vendor queue path) and records;
+                // with a real LUT it gets COLOR_FormatSurface, where sendBufferToCodec runs out of
+                // buffer indices ("index is null") and no frame reaches the muxer. Force the
+                // flexible-buffer format on every POP capture so both paths record the same way.
                 StringBuilder sb = new StringBuilder();
                 for (Object format : (Object[]) result) {
                     if (format instanceof android.media.MediaFormat) {
                         android.media.MediaFormat media = (android.media.MediaFormat) format;
+                        media.setInteger("color-format", 0x7f420888);
                         sb.append(' ').append(media.getInteger("width")).append('x')
                             .append(media.getInteger("height"));
                     }
                 }
-                Log.i(TAG, "POP livephoto codec sizes (no watermark band):" + sb);
+                Log.i(TAG, "POP livephoto codec sizes (yuv buffer forced):" + sb);
             }
         });
         XposedBridge.hookAllMethods(watermarkUnit, "calculateFinalSize", new XC_MethodHook() {
@@ -676,7 +700,8 @@ final class PopTrace {
         // The vendor's dispatch gate (oh.e2.m) drops the format message of the 8:7 / portrait codec
         // set, and for the Polaroid filter the main video message never even reaches it. Feed the
         // capture handle straight from the codec callback instead.
-        Class<?> codecCallback = XposedHelpers.findClass("mh.b0$b", classLoader);
+        // 7.006.424: mh.b0$b -> qh.y$b; onOutputFormatChanged kept its name.
+        Class<?> codecCallback = XposedHelpers.findClass("qh.y$b", classLoader);
         XposedBridge.hookAllMethods(codecCallback, "onOutputFormatChanged", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 try {
@@ -686,8 +711,9 @@ final class PopTrace {
                 }
             }
         });
-        Class<?> bus = XposedHelpers.findClass("oh.e2", classLoader);
-        XposedBridge.hookAllMethods(bus, "m", new XC_MethodHook() {
+        Class<?> bus = XposedHelpers.findClass("sh.w1", classLoader);
+        // 424 shifted the method numbers by one: the vendor dispatch gate m() is now l().
+        XposedBridge.hookAllMethods(bus, "l", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 try {
                     redispatchFormat(param);
@@ -698,7 +724,7 @@ final class PopTrace {
         });
 
         // Watermark chain probes (marker gated): where does the Polaroid frame stop?
-        Log.guard(TAG, "watermark chain", () -> {
+        Log.optionalGuard(TAG, "watermark chain", () -> {
             Class<?> model = XposedHelpers.findClass("ql.h", classLoader);
             safeHook(model, "G", new After(0) {
                 @Override protected String describe(MethodHookParam param) {

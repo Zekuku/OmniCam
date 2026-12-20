@@ -1,5 +1,6 @@
 package local.jiege.hook.xpan;
 
+import android.app.AndroidAppHelper;
 import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
@@ -24,22 +25,31 @@ import local.jiege.hook.common.Symbols;
 
 /**
  * GT8's camera APK ships the whole XPAN UI, but 49 of its drawables are 0-byte stubs. In
- * particular xpan_triangle_indicator_with_shadow (0x7f080a29) is a layer-list whose only item
- * points at xpan_triangle_indicator_with_shadow_bg (0x7f080a2a, a 0-byte webp). Inflating it makes
- * LayerDrawable throw "item tag requires a drawable" and kills the camera Activity.
+ * particular xpan_triangle_indicator_with_shadow is a layer-list whose only item points at
+ * xpan_triangle_indicator_with_shadow_bg (a 0-byte webp). Inflating it makes LayerDrawable throw
+ * "item tag requires a drawable" and kills the camera Activity.
  *
  * <p>These are supplied from module assets/xpan_res, extracted from the reference Find X10 Pro Max
  * camera. The main hook targets androidx.core.content.a$a.b(Context,int), the exact bridge the
- * XPAN widget calls when it loads 0x7f080a29. Returning a real Drawable there avoids inflating the
- * broken layer-list entirely.
+ * XPAN widget calls when it loads the shutter/triangle drawables. Returning a real Drawable there
+ * avoids inflating the broken layer-list entirely; a null answer reaches onDraw and crashes the
+ * XPAN shutter button with "Drawable.setBounds on a null object reference".
+ *
+ * <p>Every camera OTA renumbers R (7.006.424 moved all 48 xpan drawables by +3), so the index only
+ * carries the ids of the build it was generated from. {@link #resolveNames} re-maps entry names to
+ * the running build's ids on the first miss; the index ids remain as the fallback.
  */
 final class XpanAssets {
     private static final String TAG = "XpanAssets";
     private static final String BRIDGE = "androidx.core.content.a$a";
+    private static final String CAMERA_PKG = "com.oplus.camera";
     private static final Map<Integer, String> ASSETS = new HashMap<>();
-    // 0x7f080a29 is the layer-list itself (not 0-byte on GT8), but its only child is the stub.
-    // Answer it directly with the reference triangle bitmap so the layer-list is never inflated.
-    private static final int LAYER_ID = 0x7f080a29;
+    /** Resource entry name -> asset; the names survive resource renumbering, the ids do not. */
+    private static final Map<String, String> NAME_ASSETS = new HashMap<>();
+    private static volatile boolean namesResolved;
+    // The layer-list itself (not 0-byte on GT8) has only the stub child, so answer it with the
+    // reference triangle bitmap and the broken layer-list is never inflated.
+    private static final String LAYER_NAME = "xpan_triangle_indicator_with_shadow";
     private static final String LAYER_ASSET = "7f080a2a.png";
 
     private XpanAssets() {}
@@ -59,12 +69,11 @@ final class XpanAssets {
                 new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
                         int id = (Integer) p.args[1];
-                        String asset = null;
-                        if (id == LAYER_ID) asset = LAYER_ASSET;
-                        else asset = ASSETS.get(id);
-                        if (asset == null) return;
                         Context ctx = (Context) p.args[0];
-                        Drawable d = load(asset, ctx == null ? null : ctx.getResources());
+                        Resources res = ctx == null ? null : ctx.getResources();
+                        String asset = assetFor(id, res);
+                        if (asset == null) return;
+                        Drawable d = load(asset, res);
                         if (d != null) {
                             p.setResult(d);
                             Log.i(TAG, "bridge " + Integer.toHexString(id) + " -> " + asset);
@@ -82,10 +91,11 @@ final class XpanAssets {
                 new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
                         int id = (Integer) p.args[0];
-                        String asset = (id == LAYER_ID) ? LAYER_ASSET : ASSETS.get(id);
-                        if (asset == null) return;
                         Context ctx = (Context) p.args[1];
-                        Drawable d = load(asset, ctx == null ? null : ctx.getResources());
+                        Resources res = ctx == null ? null : ctx.getResources();
+                        String asset = assetFor(id, res);
+                        if (asset == null) return;
+                        Drawable d = load(asset, res);
                         if (d != null) { p.setResult(d); Log.i(TAG, "compat bridge " + Integer.toHexString(id)); }
                     }
                 });
@@ -99,9 +109,10 @@ final class XpanAssets {
                 int.class, Resources.Theme.class, new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
                         int id = (Integer) p.args[0];
-                        String asset = ASSETS.get(id);
+                        Resources res = (Resources) p.thisObject;
+                        String asset = assetFor(id, res);
                         if (asset == null) return;
-                        Drawable d = load(asset, (Resources) p.thisObject);
+                        Drawable d = load(asset, res);
                         if (d != null) { p.setResult(d); Log.i(TAG, "res " + Integer.toHexString(id)); }
                     }
                 });
@@ -112,7 +123,7 @@ final class XpanAssets {
     }
 
     private static void loadIndex() {
-        ASSETS.put(LAYER_ID, LAYER_ASSET);
+        NAME_ASSETS.put(LAYER_NAME, LAYER_ASSET);
         String apk = Symbols.modulePath();
         if (apk == null) {
             Log.i(TAG, "module path null");
@@ -125,13 +136,15 @@ final class XpanAssets {
                 return;
             }
             try (BufferedReader r = new BufferedReader(new InputStreamReader(zip.getInputStream(entry), StandardCharsets.UTF_8))) {
-                String line, id = null, asset = null;
+                String line, id = null, asset = null, name = null;
                 while ((line = r.readLine()) != null) {
                     if (line.contains("res_id")) id = jsonValue(line);
+                    if (line.contains("\"name\"")) name = jsonValue(line);
                     if (line.contains("asset")) asset = jsonValue(line);
                     if (id != null && asset != null) {
                         try { ASSETS.put((int) Long.parseLong(id.substring(2), 16), asset); } catch (Throwable ignored) {}
-                        id = null; asset = null;
+                        if (name != null) NAME_ASSETS.put(name, asset);
+                        id = null; asset = null; name = null;
                     }
                 }
             }
@@ -144,6 +157,45 @@ final class XpanAssets {
         String v = line.substring(c + 1).trim();
         int a = v.indexOf('"'), b = v.lastIndexOf('"');
         return (a >= 0 && b > a) ? v.substring(a + 1, b) : null;
+    }
+
+    /**
+     * Map every known drawable entry name to the id the running camera build gives it now.
+     * Runs once, lazily: the app context only exists after the process is up, and install() is
+     * called while the package is still loading.
+     */
+    private static void resolveNames(Resources fallback) {
+        if (namesResolved) return;
+        Resources res = fallback;
+        try {
+            android.app.Application app = AndroidAppHelper.currentApplication();
+            if (app != null) res = app.getResources();
+        } catch (Throwable ignored) {}
+        if (res == null) return;
+        int hits = 0;
+        for (Map.Entry<String, String> e : NAME_ASSETS.entrySet()) {
+            try {
+                int id = res.getIdentifier(e.getKey(), "drawable", CAMERA_PKG);
+                if (id != 0) {
+                    ASSETS.put(id, e.getValue());
+                    hits++;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (hits > 0) {
+            namesResolved = true;
+            Log.i(TAG, "name lookup resolved " + hits + "/" + NAME_ASSETS.size() + " drawables");
+        }
+    }
+
+    /** Asset for a resource id; on a miss (camera OTA renumbered R) re-map by entry name once. */
+    private static String assetFor(int id, Resources res) {
+        String asset = ASSETS.get(id);
+        if (asset == null) {
+            resolveNames(res);
+            asset = ASSETS.get(id);
+        }
+        return asset;
     }
 
     private static Drawable load(String asset, Resources res) {

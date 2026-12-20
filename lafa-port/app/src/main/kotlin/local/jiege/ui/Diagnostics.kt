@@ -23,7 +23,6 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import local.jiege.settings.DiagnosticsContract
-import local.jiege.settings.MasterFilterContract
 import local.jiege.settings.ModuleSettings
 
 /** The camera's injection state (DiagnosticsContract); null when the camera is not hooked or not reachable. */
@@ -33,12 +32,21 @@ internal object CameraReport {
      * process when it is not running; call off the main thread.
      */
     fun fetch(context: Context): Bundle? = fetchState(context, DiagnosticsContract.CAMERA_AUTHORITY)
-        ?.also { state -> state.getString(DiagnosticsContract.KEY_MASTER_STOCK)?.let { MasterFilters.store(context).saveCameraList(it) } }
 }
 
 /** The gallery's injection state; null when the gallery is not hooked. Blocks and starts the gallery process. */
 internal object GalleryReport {
     fun fetch(context: Context): Bundle? = fetchState(context, DiagnosticsContract.GALLERY_AUTHORITY)
+}
+
+/** Whether the module's LSPosed shared preferences are visible to the hooked apps. */
+@Suppress("DEPRECATION")
+private fun lsposedActive(context: Context): Boolean = try {
+    val preferences = context.getSharedPreferences(ModuleSettings.FILE, Context.MODE_WORLD_READABLE)
+    val field = preferences.javaClass.getDeclaredField("mFile").apply { isAccessible = true }
+    (field.get(preferences) as java.io.File).parentFile?.isDirectory ?: false
+} catch (_: Exception) {
+    false
 }
 
 private fun fetchState(context: Context, authority: String): Bundle? = try {
@@ -132,7 +140,7 @@ internal class InjectionState(val checks: List<Check>, val health: Health) {
         /** Reads the state; does file and package manager I/O, call off the main thread. */
         fun read(context: Context): InjectionState {
             val checks = ArrayList<Check>()
-            val lsposed = MasterFilters.visibleToCamera(context)
+            val lsposed = lsposedActive(context)
             checks += Check("LSPosed", lsposed, if (lsposed) "模块已激活" else "模块未激活，在 LSPosed 中启用并勾选相机、相册、系统框架")
             checks += MountReport.fetch()
             val updated = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }.getOrDefault(0L)
@@ -215,9 +223,15 @@ internal object AppRestart {
     }
 }
 
-/** Runs a command as root; the output, or null when root is unavailable or the command failed. */
-internal fun rootCommand(command: String, timeoutSeconds: Long = 8): String? =
-    commandOutput(listOf("su", "-c", command), timeoutSeconds)
+/**
+ * Runs a command as root; the output, or null when root is unavailable or the command failed.
+ * [mountNamespace] adds `su -M` (the global mount namespace) — needed by module scripts that mount;
+ * plain reads and flag writes keep the caller's namespace.
+ */
+internal fun rootCommand(command: String, timeoutSeconds: Long = 8, mountNamespace: Boolean = false): String? {
+    val args = if (mountNamespace) listOf("su", "-M", "-c", command) else listOf("su", "-c", command)
+    return commandOutput(args, timeoutSeconds)
+}
 
 internal const val MODULE_LOG_DIR = "/data/adb/lafa_logs"
 
@@ -282,12 +296,11 @@ internal object LogExport {
             // ---- what the user and the state look like ----
             put("01-概要.txt", summary(context))
             put("02-设置.txt", settings(context))
-            runCatching { MasterFilters.store(context).configText() }.getOrNull()?.let { put("03-大师滤镜配置.txt", it) }
 
             // ---- module side: injection state, its log, mounts ----
             val report = CameraReport.fetch(context)
             put("10-相机注入状态.txt", if (report == null) "相机未被注入或无法连接\n" else
-                report.keySet().filter { it != DiagnosticsContract.KEY_LOG && it != DiagnosticsContract.KEY_MASTER_STOCK }
+                report.keySet().filter { it != DiagnosticsContract.KEY_LOG }
                     .sorted().joinToString("\n") { "$it = ${report.get(it)}" } +
                     "\n\n" + report.getString(DiagnosticsContract.KEY_LOG).orEmpty() + "\n")
 
@@ -336,7 +349,7 @@ internal object LogExport {
             // ---- last resort: the filtered system buffer, in case the collector never ran ----
             val logcat = rootCommand(
                 "logcat -d -b main,system -v threadtime -t 30000 2>/dev/null | grep -iE '" +
-                    "oplus\\.camera|BasicTone|CombineLut|Meishe|IPU_|APS_|jiege|PopPort|MasterFilter' | tail -8000", 20)
+                    "oplus\\.camera|BasicTone|CombineLut|Meishe|IPU_|APS_|jiege|PopPort' | tail -8000", 20)
             if (logcat != null && logcat.isNotBlank()) put("70-相机日志-现场抓取.txt", logcat)
         }
     }
@@ -445,7 +458,7 @@ internal object LogExport {
         val state = InjectionState.read(context)
         appendLine("导出时间  " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date()))
         appendLine("模块版本  " + version(context, context.packageName))
-        appendLine("相机版本  " + version(context, MasterFilterContract.CAMERA_PACKAGE))
+        appendLine("相机版本  " + version(context, "com.oplus.camera"))
         appendLine("相册版本  " + version(context, "com.coloros.gallery3d"))
         appendLine("设备      ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
         appendLine("系统      Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")

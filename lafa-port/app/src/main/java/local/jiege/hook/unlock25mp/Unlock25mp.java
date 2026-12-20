@@ -40,9 +40,9 @@ import org.json.JSONObject;
  * native open() hook (unlock25mp.cpp) serves the copy while the marker exists.
  *
  * <p>The ODM file is AES-wrapped on this ROM (header 01 01, body decoded by libOplusSecurity through
- * apsDecryptBuff). palette.sh replaces it with a plain JSON copy while the palette is on, so both
- * shapes are accepted here: a plain file is parsed as is, an encrypted one is decoded with the same
- * key libOplusSecurity carries. A failed decode or a failed self-check deletes the staged copy, which
+ * apsDecryptBuff). The retired palette chain used to bind a plain JSON copy over it, so both shapes
+ * are accepted here: a plain file is parsed as is, an encrypted one is decoded with the same key
+ * libOplusSecurity carries. A failed decode or a failed self-check deletes the staged copy, which
  * leaves the camera on the stock file (no redirect, stock behaviour).
  *
  * <p>Super text stays out of 25M: this hook only sets mbScaleEnable for photo_mode.
@@ -54,7 +54,7 @@ public final class Unlock25mp {
     private static final String TAG = "Unlock25mp";
     private static final File ROOT =
         new File("/data/user/0/com.oplus.camera/files/jiege/unlock25mp");
-    /** The stock file: either plain JSON (palette on) or the AES-wrapped original. */
+    /** The stock file: either a plain JSON staging copy or the AES-wrapped original. */
     private static final File ODM =
         new File("/odm/etc/camera/config/oplus_camera_preview_decision_config.json");
     private static final String NAME = "oplus_camera_preview_decision_config.json";
@@ -413,7 +413,7 @@ public final class Unlock25mp {
         return Math.max(min, Math.min(max, value));
     }
 
-    /** True when the file starts with a JSON object (palette.sh serves a plain copy that way). */
+    /** True when the file starts with a JSON object (a plain staging copy looks like that). */
     private static boolean plain(byte[] raw) {
         int at = 0;
         while (at < raw.length && (raw[at] == ' ' || raw[at] == '\n' || raw[at] == '\r' || raw[at] == '\t')) at++;

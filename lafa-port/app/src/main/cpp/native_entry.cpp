@@ -46,6 +46,7 @@ struct NativeApiEntries {
 using LibraryLoadedCallback = void (*)(const char *name, void *handle);
 
 HookFunction installHook;
+std::atomic<bool> popLightFlowEnabled{false};
 
 void onLibraryLoaded(const char *name, void *handle) {
     if (!name) return;  // dlopen(NULL) hands back the main program
@@ -59,8 +60,13 @@ void onLibraryLoaded(const char *name, void *handle) {
         hookProbe(line);
     }
     if (isLafaModel()) {
+        if (popLightFlowEnabled.load()) onLibraryLoadedForPopLightFlow(installHook, name);
+        if (std::strstr(name, "libAlgoProcess.so") || std::strstr(name, "libAlgoInterface.so"))
+            installPopFrontUhdr(installHook);
         onLibraryLoadedForSoftLight(installHook, name, handle);
         onLibraryLoadedForNatural(installHook, name, handle);
+        onLibraryLoadedForNaturalToning(installHook, name, handle);
+        onLibraryLoadedForNaturalPhotoDetail(installHook, name, handle);
         installMasterTreeProbe(installHook, name, handle);
         return;
     }
@@ -137,6 +143,33 @@ jint JNI_OnLoad(JavaVM *, void *) {
     return JNI_VERSION_1_6;
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_local_jiege_hook_natural_NaturalMode_installPhotoDetail(JNIEnv *, jclass) {
+    if (isLafaModel() && installHook) installNaturalPhotoDetail(installHook);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_local_jiege_hook_natural_NaturalMode_setPhotoDetail(JNIEnv *, jclass, jboolean tele, jint soften) {
+    if (isLafaModel() && installHook) setNaturalPhotoDetail(tele, soften);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_local_jiege_hook_natural_NaturalMode_installToningHooks(JNIEnv *, jclass, jboolean sunset, jboolean ldr) {
+    if (isLafaModel() && installHook) installNaturalToning(installHook, sunset, ldr);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_local_jiege_hook_natural_NaturalMode_setToningOff(JNIEnv *, jclass, jboolean sunset, jboolean ldr) {
+    if (isLafaModel() && installHook) setNaturalToningOff(sunset, ldr);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_local_jiege_hook_ModuleEntry_enablePopLightFlowCapture(JNIEnv *, jclass) {
+    if (!isLafaModel() || !installHook) return;
+    popLightFlowEnabled.store(true);
+    onLibraryLoadedForPopLightFlow(installHook, nullptr);
+}
+
 extern "C" __attribute__((visibility("default"), used))
 LibraryLoadedCallback native_init(const NativeApiEntries *entries) {
     char line[160];
@@ -146,20 +179,21 @@ LibraryLoadedCallback native_init(const NativeApiEntries *entries) {
     if (!inCameraProcess()) return nullptr;
     installHook = entries->hook;
     if (isLafaModel()) {
-        // Only the generic libc path remap (for the natural photo mode's tuning json) and the soft
-        // light callbacks are safe here; the PMA110 native hooks are not installed.
+        // LAFA uses its own native features without the PMA110 hooks.
         installNaturalPathRemap(installHook);
         // libAlgoProcess may already be in memory when the module initialises (the camera touches
         // APS during Application start); the load callback would never fire for it then, and both
         // the APS config patches and the decrypt dump silently stop working. Hook it directly.
         if (void *loaded = dlopen("libAlgoProcess.so", RTLD_NOLOAD | RTLD_NOW)) {
             onLibraryLoadedForNatural(installHook, "libAlgoProcess.so", loaded);
+            installPopFrontUhdr(installHook);
             installMasterTreeProbe(installHook, "libAlgoProcess.so", loaded);
             dlclose(loaded);
         }
         // Same for libAlgoInterface: the decision tree is parsed during camera start-up, so the
         // load callback can already have fired for it.
         if (void *loaded = dlopen("libAlgoInterface.so", RTLD_NOLOAD | RTLD_NOW)) {
+            installPopFrontUhdr(installHook);
             onLibraryLoadedForNatural(installHook, "libAlgoInterface.so", loaded);
             installMasterTreeProbe(installHook, "libAlgoInterface.so", loaded);
             dlclose(loaded);

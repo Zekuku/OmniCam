@@ -25,8 +25,6 @@ import local.jiege.hook.mastermode.MasterModeUnlock;
 import local.jiege.hook.mastermode.MasterCapModeProbe;
 import local.jiege.hook.mastermode.MasterPaletteProbe;
 import local.jiege.hook.mastermode.MasterEffectMenuProbe;
-import local.jiege.hook.mastermode.MasterFilterStrip;
-import local.jiege.hook.mastermode.MasterStockFilters;
 import local.jiege.hook.mastermode.MasterCapModeForce;
 import local.jiege.hook.mastermode.MasterCapModeAlias;
 import local.jiege.hook.mastermode.MasterCapModeConfig;
@@ -45,23 +43,18 @@ import local.jiege.hook.livephoto.LivePhotoEis;
 import local.jiege.hook.livephoto.HighResPreviewProbe;
 import local.jiege.hook.livephoto.LivePhoto4kProbe;
 import local.jiege.hook.livephoto.LivePhotoFov;
+import local.jiege.hook.livephoto.PopLiveRatio;
 import local.jiege.hook.livephoto.LiveVideoGamut;
 import local.jiege.hook.livephoto.LiveVideoShaderProbe;
 import local.jiege.hook.livephoto.LiveVideoTriggerProbe;
 import local.jiege.hook.livephoto.NormalLivePreviewProbe;
-import local.jiege.hook.mastercolor.MasterColor;
-import local.jiege.hook.masterfilter.MasterFilterCompletion;
+import local.jiege.hook.mastermode.MasterGrain;
 import local.jiege.hook.masterlut.MasterContrast;
 import local.jiege.hook.masterlut.MasterLutSlots;
 import local.jiege.hook.modestate.ModeStateSplit;
 import local.jiege.hook.natural.NaturalMode;
-import local.jiege.hook.palette.GalleryColorPalette;
-import local.jiege.hook.palette.PaletteCaptureAlgo;
-import local.jiege.hook.palette.PalettePreviewGate;
-import local.jiege.hook.palette.PreviewLutModeRefresh;
-import local.jiege.hook.palette.CombineLutProbe;
-import local.jiege.hook.palette.PalettePreviewTables;
-import local.jiege.hook.palette.PaletteSdkPort;
+import local.jiege.hook.gallery.GalleryFilterPort;
+import local.jiege.hook.gallery.GalleryPalettePort;
 import local.jiege.hook.palette.PaletteCaptureMeta;
 import local.jiege.hook.pop.PopAdjustCapture;
 import local.jiege.hook.pop.PopAdjustNative;
@@ -71,9 +64,15 @@ import local.jiege.hook.pop.PopBaseProbe;
 import local.jiege.hook.pop.PopAdjustProbe;
 import local.jiege.hook.pop.PopBeautyProbe;
 import local.jiege.hook.pop.PopColorTag;
+import local.jiege.hook.pop.PopFishEye;
+import local.jiege.hook.pop.PopGate;
+import local.jiege.hook.pop.PopPaletteCapture;
 import local.jiege.hook.pop.PopPort;
+import local.jiege.hook.pop.PopSdkConfig;
+import local.jiege.hook.pop.PopSoftFocusCapture;
 import local.jiege.hook.pop.PopSdrStyle;
 import local.jiege.hook.seamless.SeamlessBlurGuard;
+import local.jiege.hook.preview.ViewfinderHdr;
 import local.jiege.hook.shutter.ShutterSound;
 import local.jiege.hook.softlight.SoftLight;
 import local.jiege.hook.tilt.TiltShiftCapture;
@@ -105,17 +104,14 @@ import local.jiege.hook.x10.X10FilterPort;
  *   filters       filter catalogs, normal and master scope managed apart; group injection
  *   filterpanel   long press on the master card / palette entry opens the stock filter strip
  *   gr            Ricoh GR port (camera + gallery watermark)
- *   mastercolor   master mode colour: live look tables (HNCS, Lumix, film, ...) in place of the stock master LMT
  *   pop           POP (retro camera) port and POP high pixel
  *   x10           X10 filters and palette
- *   palette       palette editing in the gallery photo editor
  *   gallery       gallery photo details: the address opens a map app; hasselblad / LUMO / GR watermarks for every photo;
  *                 batch watermark add / undo from the multi-select menu
- *   highpixel     哈苏超清 (high pixel mode) filters and palette entries
+ *   highpixel     哈苏超清 (high pixel mode) filters and its palette entry
  *   guard         camera / gallery without the module's /odm files: features off, GR / POP not reopened
  *   tilt          tilt-shift capture algorithm in the saved photo
  *   seamless      guard for the seamless-UI blur bitmap (front POP thumbnail crash)
- *   masterfilter  master filter completion (extra LUTs, neon glow, Portra halation)
  *   shutter       shutter sound in silent / vibrate mode, own shutter volume
  *   modestate     flash and live photo state per mode
  *   livephoto     live photo clip at the still's field of view, app-side EIS off (shaky video)
@@ -138,21 +134,17 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
         return new java.io.File("/data/user/0/com.oplus.camera/files/jiege/" + marker).exists();
     }
 
+    private static native void enablePopLightFlowCapture();
+
     /**
-     * POP master switch (module settings "POP"). When it is off the module also drops POP's config
-     * mounts, and the camera's mode library rebuilds without the retroCamera row; leaving the hooks
-     * in would answer "retro is supported" again, put the row back and open a mode whose configs are
-     * gone (frozen viewfinder, mode switch stuck). Marker files/jiege/no_pop overrides it for A/B,
-     * and a settings read failure fails open so a missing mirror cannot kill POP.
+     * POP master switch (module settings "POP"). One shared gate for every POP hook and for
+     * NaturalMode's support probe (see {@link PopGate}): off, or an unreadable settings mirror,
+     * means the POP hooks are not installed at all, so the camera cannot put the retroCamera row
+     * back after the module dropped POP's config layers (frozen viewfinder). The files/jiege/no_pop
+     * A/B marker is handled inside the gate.
      */
     private static boolean popHooks() {
-        if (skip("no_pop")) return false;
-        try {
-            return Settings.get(ModuleSettings.POP_MODE);
-        } catch (Throwable error) {
-            Log.e("ModuleEntry", "POP switch", error);
-            return true;
-        }
+        return PopGate.enabled();
     }
 
     @Override public void initZygote(StartupParam param) {
@@ -167,12 +159,10 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
             Symbols.install("gallery", classLoader, param.appInfo.sourceDir, param.appInfo.dataDir);
             AddressNavigation.installGallery(classLoader);
             if (isLafa()) {
-                // Gallery colour palette: service.sh stages the X10 camera unit SDK in
-                // files/jiege_ipu, which this hook needs. A/B marker files/jiege/no_gallery_palette
-                // (in the gallery's data dir) skips it; removing the staged dir returns stock.
-                if (!new java.io.File("/data/user/0/com.coloros.gallery3d/files/jiege/no_gallery_palette").exists()) {
-                    GalleryColorPalette.installGallery(classLoader);
-                }
+                // ROM's own palette SDK + editor; module only answers the feature switch and keeps
+                // the look-filter list.
+                GalleryPalettePort.installGallery(classLoader);
+                GalleryFilterPort.installGallery(classLoader);
                 // Ricoh GR is native here: unlock the hasselblad and LUMO series only.
                 WatermarkSeriesUnlock.installGallery(classLoader, false);
                 BatchWatermark.installGallery(classLoader);
@@ -182,7 +172,8 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 UnmountedGuard.installGallery();
                 return;
             }
-            GalleryColorPalette.installGallery(classLoader);
+            GalleryPalettePort.installGallery(classLoader);
+            GalleryFilterPort.installGallery(classLoader);
             GrPort.installGallery(classLoader);
             WatermarkSeriesUnlock.installGallery(classLoader, true);
             BatchWatermark.installGallery(classLoader);
@@ -196,8 +187,7 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
             // Without the module's /odm files the native hooks would feed the stock libraries the
             // ported POP settings and LUTs, so the guard decides first.
             if (isLafa()) {
-                // The native half is PMA110-specific except the soft light replacement, whose
-                // library-load callbacks native_entry.cpp limits to itself on this model.
+                // native_entry.cpp selects the RMX5200-specific native callbacks here.
                 // 21mm: the marker must exist before libAlgoProcess decrypts the APS config.
                 Wide21mm.prepareMarker();
                 try {
@@ -211,18 +201,8 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                     Log.e("ModuleEntry", "jiege_native load failed", error);
                 }
                 Symbols.install("camera", classLoader, param.appInfo.sourceDir, param.appInfo.dataDir);
-                PaletteSdkPort.installCamera(classLoader, param.appInfo.dataDir);
-                PaletteCaptureAlgo.installCamera(classLoader);
-                // 调色盘预览门控：影调/饱和度都是 0 时不进调色盘 LUT，取景与关闭调色盘一致（第 190 轮）。
-                PalettePreviewGate.installCamera(classLoader);
-                // 进模式时强制重算预览 LUT：Lut3dDataManager 只按 (type,camera) 缓存，换模式名不失效，
-                // 从别的模式进哈苏超清会沿用上一模式的 LUT（第 191 轮）。
-                PreviewLutModeRefresh.installCamera(classLoader);
-                // 临时探针（marker files/jiege/combine_lut_probe）：打印 CombineLutHelper.init 的
-                // lmt/odt/setting/type/camera/paletteDir，定位“进模式沿用的那张表”到底来自哪个目录。
-                CombineLutProbe.installCamera(classLoader);
-                // 预览独立调色盘基础表：预览 init 的 lmt 换成恒等表（成片仍用 /odm 原表）。
-                PalettePreviewTables.installCamera(classLoader);
+                // 调色盘强开链已退役：普通相机用系统原生调色盘，模块只保留哈苏超清成片节点。
+                // 这个预览表替换不是调色盘开关的一环（修 common/highPixel/xpan 进模式偏暖），保留。
                 local.jiege.hook.palette.NeutralPhotoPreview.install(classLoader);
                 RawReviewOrientation.installCamera(classLoader);
                 RawThumbnailOrientation.install(classLoader);
@@ -243,6 +223,7 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 // Read-only probe (marker files/jiege/wide21w): where the five shortcut focal
                 // lengths of the wheel come from. Changes nothing.
                 if (!skip("no_wheel")) Wide21Wheel.installCamera(classLoader);
+                ViewfinderHdr.installCamera();
                 ShutterSound.installCamera(classLoader);
                 ModeStateSplit.installCamera(classLoader);
                 // 理光 GR 预览读自己的 LMT 副本（第 82 轮 · C 步）。只重定向预览：成片走 native
@@ -255,6 +236,8 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 // presenter rebuilds its bitmask when the camera resumes.
                 if (!skip("no_live")) LivePhotoEis.installCamera(classLoader);
                 if (!skip("no_live")) LivePhotoFov.installCamera(classLoader);
+                // POP live clips follow the still ratio (1:1 / 16:9) without touching PopTrace.
+                if (!skip("no_live")) PopLiveRatio.installCamera(classLoader);
                 // Watermark folds its white band into the live clip canvas (normal 1944x1296,
                 // high pixel 4608x3072 > preview). With the viewfinder extension on, force the
                 // un-watermarked canvas so the clip keeps the still's framing and the high pixel
@@ -301,9 +284,6 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 // not the camera. Trigger and enable state live in the settings app
                 // (ModuleSettings.FILTER_PANEL_TRIGGER, default: swipe up on the button).
                 if (!skip("no_ui")) LegacyFilterPanel.installCamera(classLoader);
-                if (CAMERA.equals(param.processName) && !skip("no_ui") && !skip("no_native")) {
-                    MasterColor.installCamera(classLoader);
-                }
                 // Soft light replacement: on this ROM the stock soft light is a filter type
                 // (portrait.softlight.*) of the normal photo pipeline, so it works without 大师模式.
                 if (!skip("no_ui")) SoftLight.installCamera(classLoader);
@@ -314,12 +294,28 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 // POP master switch (module settings "POP"): off = no POP hook at all, so the
                 // camera does not recreate the retroCamera row after its configs are dropped.
                 if (popHooks()) {
+                    if (!skip("no_native") && !skip("no_pop_rest")) {
+                        Log.guard("PopPort", "LightFlow capture", ModuleEntry::enablePopLightFlowCapture);
+                    }
+                    Log.guard("PopPort", "POP acquisition gate", () ->
+                        local.jiege.hook.unlock25mp.PopAcquisitionGate.install(classLoader));
                     // POP cover colour: the quick JPEG is written with a Display P3 profile over SDR
                     // pixels, so the gallery shows the cover more saturated than the viewfinder.
                     if (!skip("no_pop_rest")) PopColorTag.installCamera(classLoader);
                     // POP UI assets: guide images + capsule/title animations staged under files/pop_port.
                     // The lafa branch installs hooks one by one (it never calls PopPort.installCamera).
                     if (!skip("no_pop_rest")) PopPort.installResources(classLoader);
+                    if (!skip("no_pop_rest")) Log.guard("PopPort", "shutter geometry", () -> PopPort.installShutterGeometry(classLoader));
+                    // SDK vendor-tag gate (retro.camera.support) for FilterProcessUnitSDK: enables the
+                    // RETRO_FILTER_SOFT comma split and the retro LightFlow/Polaroid preview params.
+                    if (!skip("no_pop_rest")) Log.guard("PopPort", "SDK vendor tags", () -> PopSdkConfig.installCamera(classLoader));
+                    // POP fish-eye gate: answer CameraConfig.d(com.oplus.camera.retro.fisheye.enable).
+                    if (!skip("no_pop_rest")) Log.guard("PopPort", "fish-eye config gate",
+                            () -> PopFishEye.installCamera(classLoader));
+                    if (!skip("no_pop_rest")) Log.guard("PopPort", "Polaroid preview paper texture",
+                            () -> PopPolaroidPreview.install(classLoader));
+                    // Soft focus needs the capture filter node as well as the preview node.
+                    if (!skip("no_pop_rest")) Log.guard("PopPort", "soft focus capture", () -> PopSoftFocusCapture.installCamera(classLoader));
                     // POP capture style: Ultra HDR by default, SDR when the module switch asks for it.
                     Log.guard("PopPort", "POP capture style", () -> PopSdrStyle.installCamera(classLoader));
                     // POP high pixel: in good light let POP borrow photo mode's 25M output decision.
@@ -345,14 +341,24 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                     // POP adjust panel, still path (round 63): write the four KEY_MASTER_MODE_* values
                     // into the capture request so the engine's BasicTone node applies them (Muse's route).
                     if (!skip("no_popadjust")) Log.guard("PopAdjust", "capture keys", () -> PopAdjustCapture.installCamera(classLoader));
-                    // POP adjust panel, viewfinder (round 66): our own GL pass draws 光感/色温/色调/
-                    // 自然饱和度 on the Meishe preview texture (preview and live clip share it).
+                    // POP colour temperature (M4.3): the CWCM tables are staged by the
+                    // lafa_look module (payload/pop_cwcm + bin/pop.sh) into the camera's private
+                    // dir; the native libc remap serves them for retroCamera only.
+                    // POP still BasicTone (M4.3/424): keep the vendor palette grant at its default
+                    // (FALSE), copy the four KEY_MASTER_MODE_* values into the capture meta and add
+                    // aps_algo_basic_tone for non-neutral retroCamera captures; markers
+                    // no_palette_capture / pop_adjust_capture_off turn it off without a rebuild.
+                    if (!skip("no_popadjust")) Log.guard("PopPaletteCapture", "palette still", () -> PopPaletteCapture.installCamera(classLoader));
+                    // POP adjust panel, viewfinder: our own GL pass is the fallback when the module
+                    // has not staged the Reno SC32 tables; once pop_sc32_reno/SC32Lut0 exists, the
+                    // vendor CombineLut preview LUT consumes those tables and PopAdjustNative turns
+                    // the GL pass off to avoid applying the same four values twice.
                     if (!skip("no_popadjust")) Log.guard("PopAdjust", "native pass", () -> PopAdjustNative.installCamera(classLoader));
                     // POP 基础 look (round 70): read-only GL trace, marker files/jiege/pop_base_probe.
                     if (!skip("no_popadjust")) Log.guard("PopBase", "GL trace", () -> PopBaseProbe.installCamera(classLoader));
                     // POP 基础 look (round 71 continuation): give 基础 an identity filter table so the
-                    // Meishe chain runs and the four-slider pass has a texture. Marker
-                    // files/jiege/pop_base_filter (default off for the first A/B).
+                    // Meishe chain runs and the four-slider pass has a texture. On by default (M4.2);
+                    // marker files/jiege/pop_adjust_gl_off turns injection and drawing off together.
                     if (!skip("no_popadjust")) Log.guard("PopBase", "neutral filter", () -> PopBaseFilter.installCamera(classLoader));
                 }
                 // 25MP uses the normal photo request flag. The APS still decides the output size.
@@ -362,6 +368,12 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 // 大师模式（marker master_mode）：给专业模式（mode id 4）加
                 // com.oplus.feature.master.mode.version = 2.0，让它的标题/影调切成大师。
                 if (!skip("no_hp")) MasterModeUnlock.installCamera(classLoader);
+                // POP 前置 BasicTone 白名单：装在 MasterModeUnlock 的 getValidConfigData hook 之后，
+                // 仅在 POP 门开启时把运行时解密 JSON 的 common 前摄 entity id=1 开关置 1。
+                if (popHooks() && !skip("no_pop_rest")) {
+                    Log.guard("PopPort", "front basic tone",
+                        () -> local.jiege.hook.pop.PopFrontBasicTone.installCamera(classLoader));
+                }
                 local.jiege.hook.mastermode.VideoOpenGate.installCamera(classLoader);
                 // 片门全开时隐藏视频格式菜单的 HDR / LOG（marker video_hide_og_hdr，默认关）。
                 local.jiege.hook.mastermode.VideoHideOgHdr.installCamera(classLoader);
@@ -402,15 +414,9 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 // onEnterEffectStyleUI（kf.n.o2），看原厂 master_effect_layout 能不能建起来。
                 Log.guard("MasterEffect", "effect menu probe",
                     () -> MasterEffectMenuProbe.installCamera(classLoader));
-                // 大师原厂滤镜条：跟随已有的效果菜单开关；原厂视图、分页和滑动。
-                // 第62轮已移除滤镜组/触摸/预设诊断探针的注册。
-                Log.guard("MasterStrip", "filter strip",
-                    () -> MasterFilterStrip.installCamera(classLoader));
-                // 补回原厂大师胶片滤镜（和光/800T/正片/TX400/CCD）。本机 IPU 只下发 19 项、
-                // 缺少这批 `_master` 滤镜，所以参考机上的「和光 / Portra 胶片」铭牌永远出不来。
-                // 只补大师组；缺 LUT 文件的项不会加（黑卡）；marker master_stock_filters_off 可关。
-                Log.guard("MasterStockFilters", "stock film filters in master group",
-                    () -> MasterStockFilters.installCamera(classLoader));
+                // 大师模式效果栏的颗粒（属于大师模式，不是大师滤镜）。
+                Log.guard("MasterGrain", "grain controls",
+                    () -> MasterGrain.installCamera(classLoader));
                 // 哈苏超清 + 实况：静止图锁 1200 万，避开 50MP 那条会黑的路线。
                 if (!skip("no_hp")) HighPixelLiveSize.installCamera(classLoader);
                 if (!skip("no_hp")) QbcTelePoint.install(classLoader);
@@ -451,16 +457,15 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
             Symbols.install("camera", classLoader, param.appInfo.sourceDir, param.appInfo.dataDir);
             PopPort.installCamera(classLoader, CAMERA.equals(param.processName));
             FilterGroupInjector.installCamera(classLoader);
-            PaletteSdkPort.installCamera(classLoader, param.appInfo.dataDir);
             X10FilterPort.installCamera(classLoader);
             HighPixelEffects.installCamera(classLoader);
             TiltShiftCapture.installCamera(classLoader);
             SeamlessBlurGuard.installCamera(classLoader);
             Log.guard("CameraLog", "camera log mirror", () -> CameraLogMirror.install(classLoader));
-            MasterFilterCompletion.installCamera(classLoader);
+            MasterGrain.installCamera(classLoader);
             LegacyFilterPanel.installCamera(classLoader);
             GrPort.installCamera(classLoader);
-            MasterColor.installCamera(classLoader);
+            ViewfinderHdr.installCamera();
             ShutterSound.installCamera(classLoader);
             ModeStateSplit.installCamera(classLoader);
             VideoFilterHighSpec.installCamera(classLoader);

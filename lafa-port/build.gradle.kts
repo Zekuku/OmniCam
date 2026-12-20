@@ -1,6 +1,6 @@
 buildscript {
     dependencies {
-        // AGP 9 compiles Kotlin itself; pin the Kotlin version that miuix 0.9.4 is built with.
+        // AGP 9 compiles Kotlin itself; pin the version COUI 0.0.1-alpha11 and the app sources use.
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.20")
     }
 }

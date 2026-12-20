@@ -38,8 +38,8 @@ import local.jiege.settings.ModuleSettings;
  */
 public final class LiveClipSize {
     private static final String TAG = "LiveClipSize";
-    private static final String PRESENTER = "oh.y1";
-    private static final String BUILD_FORMATS = "H1";
+    private static final String PRESENTER = "sh.r1";
+    private static final String BUILD_FORMATS = "J1";
     private static final Size NORMAL = new Size(1728, 1296);
     private static final Size HIGH_PIXEL = new Size(4096, 3072);
     private static final File OFF =
@@ -51,7 +51,10 @@ public final class LiveClipSize {
     public static void installCamera(ClassLoader classLoader) {
         Log.guard(TAG, "clip canvas", () -> {
             Class<?> presenter = XposedHelpers.findClass(PRESENTER, classLoader);
-            XposedHelpers.findAndHookMethod(presenter, BUILD_FORMATS, Size.class, Size[].class, int.class, new XC_MethodHook() {
+            // 7.006.424's builder carries one more boolean argument than the previous build;
+            // hook the exact 4-argument signature so the formats are still built by that method.
+            XposedHelpers.findAndHookMethod(presenter, BUILD_FORMATS, Size.class, Size[].class, int.class,
+                boolean.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (OFF.isFile()) return;
                     if (!Settings.get(ModuleSettings.LIVEPHOTO_EIS_OFF)) return;
@@ -60,12 +63,14 @@ public final class LiveClipSize {
                     String mode;
                     Size target;
                     try {
-                        // H1 already reads the mode and the watermark decision from this presenter.
+                        // J1 already reads the mode and the watermark decision from this presenter.
                         // The persisted settings can belong to a different or previous session.
                         mode = (String) XposedHelpers.callMethod(param.thisObject, "getCurrentModeName");
                         target = targetFor(mode);
                         if (target == null) return;
-                        boolean watermarked = XposedHelpers.getBooleanField(param.thisObject, "l1");
+                        // Watermark flag moved to n1 in 7.006.424 (the field carrying the old
+                        // name is a float[] there), so read it by the new name.
+                        boolean watermarked = XposedHelpers.getBooleanField(param.thisObject, "n1");
                         if (watermarked) {
                             // Both modes keep the stock watermark canvas: the gallery plays it as
                             // the full cover (band included), so shrinking it to the scene-only

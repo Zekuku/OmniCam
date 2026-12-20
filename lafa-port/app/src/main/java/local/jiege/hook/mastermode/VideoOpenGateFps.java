@@ -16,7 +16,7 @@ import local.jiege.hook.common.Log;
  * 一段 30fps 的文件。
  *
  * <p>菜单里每个帧率项的可选性由
- * {@code sq.k.L0(String sizeType, String fpsType)} 算出来（见 {@code sq.k.P0}：把返回值写进
+ * {@code uq.k.N0(String sizeType, String fpsType)} 算出来（见 {@code uq.k.R0}：把返回值写进
  * 菜单项的启用位）。这里只在这一个判定上加一条：片门全开 + 60/120 答 false，
  * 其余尺寸、其余帧率一律原样放行。不改尺寸、不改帧率设置、不碰传感器。
  *
@@ -40,8 +40,8 @@ public final class VideoOpenGateFps {
     public static void installCamera(ClassLoader loader) {
         if (!MARKER.exists()) return;
 
-        Log.guard(TAG, "L0", () -> XposedHelpers.findAndHookMethod(
-            "sq.k", loader, "L0", String.class, String.class, new XC_MethodHook() {
+        Log.guard(TAG, "N0", () -> XposedHelpers.findAndHookMethod(
+            "uq.k", loader, "N0", String.class, String.class, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     Object size = param.args[0];
                     Object fps = param.args[1];

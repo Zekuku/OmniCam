@@ -24,10 +24,5 @@
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
         </activity>
-        <!-- Master filter configuration and imported LUTs for the camera (MasterFilterContract). -->
-        <provider
-            android:name="local.jiege.ui.MasterFilterProvider"
-            android:authorities="local.zk.camera.masterfilters"
-            android:exported="true" />
     </application>
 </manifest>

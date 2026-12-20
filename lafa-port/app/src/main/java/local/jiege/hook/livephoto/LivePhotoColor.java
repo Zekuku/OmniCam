@@ -38,9 +38,9 @@ import local.jiege.settings.ModuleSettings;
  */
 public final class LivePhotoColor {
     private static final String TAG = "LivePhotoColor";
-    /** 实况 presenter：H1 返回 [主视频, 子视频] 的 MediaFormat。 */
-    private static final String PRESENTER = "oh.y1";
-    private static final String BUILD_FORMATS = "H1";
+    /** 实况 presenter：J1 返回 [主视频, 子视频] 的 MediaFormat。 */
+    private static final String PRESENTER = "sh.r1";
+    private static final String BUILD_FORMATS = "J1";
     private static final File ROOT = new File("/data/user/0/com.oplus.camera/files/jiege");
     private static final File OFF = new File(ROOT, "livephoto_color_off");
 

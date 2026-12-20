@@ -15,9 +15,9 @@ import local.jiege.settings.ModuleSettings;
  * Live photo framing: make the clip cover the same field of view as its own cover.
  *
  * <p>The clip is not recorded from a stream of its own: the camera composites it from the preview
- * stream in {@code oh.n3} (VideoEffectPipeline). Each frame's metadata carries
- * {@code image_crop_preview_width/height} - the session's crop preview size, {@code e2.x}, which on
- * this ROM is the video-mode size 1728x1296 - and {@code image_scale_x/y}. The draw sets its
+ * stream in {@code sh.j3} (VideoEffectPipeline). Each frame's metadata carries
+ * {@code image_crop_preview_width/height} - the session's crop preview size, which on this ROM is
+ * the video-mode size 1728x1296 - and {@code image_scale_x/y}. The draw sets its
  * viewport to that size and scales the whole texture by {@code texture x scale / viewport}, so the
  * region of the stream the clip keeps is {@code viewport / scale}. With the stock values (1920x1440
  * stream, 1728x1296 viewport, scale 1) that region is 0.9 of the stream in each axis: the clip is a
@@ -30,7 +30,7 @@ import local.jiege.settings.ModuleSettings;
  * <p><b>With the photo watermark</b> that scale answer no longer reaches the draw: the camera
  * composites the clip through the watermark canvas path and keeps the centre 1728x1296 (a 0.9
  * centre crop of the still, measured 2026-11-29). The watermark also pads the clip source buffer to
- * 1.25x the preview width (1920 -> 2400). The working fix is to answer {@code oh.t2.l} (the session
+ * 1.25x the preview width (1920 -> 2400). The working fix is to answer {@code sh.k2.m} (the session
  * crop preview) with the full preview size while the watermark is on, and to keep the clip encoder
  * on that preview canvas. The clip is then the whole preview stream with the still's field of view;
  * the still's watermark band is composited by the gallery from the clip metadata, as before.
@@ -83,8 +83,8 @@ public final class LivePhotoFov {
             Class<?> meta = XposedHelpers.findField(image, "f").getType();
             metaGetFloat = XposedHelpers.findMethodExact(meta, "d", String.class);
             metaPutObject = XposedHelpers.findMethodExact(meta, "j", Object.class, String.class);
-            // nh.a.a carries the live photo operation flags; 0x4000 is FLAG_ENABLE_EIS.
-            flags = XposedHelpers.findClass("nh.a", classLoader);
+            // rh.a.a carries the live photo operation flags; 0x4000 is FLAG_ENABLE_EIS.
+            flags = XposedHelpers.findClass("rh.a", classLoader);
             hookSizes(classLoader);
             hookClip(classLoader);
         });
@@ -94,12 +94,13 @@ public final class LivePhotoFov {
 
     /** The sizes the live session picks: what the presenter asks and what the encoder is given. */
     private static void hookSizes(final ClassLoader classLoader) throws Throwable {
-        Class<?> presenter = XposedHelpers.findClass("oh.y1", classLoader);
-        XposedBridge.hookAllMethods(presenter, "H1", new XC_MethodHook() {
+        Class<?> presenter = XposedHelpers.findClass("sh.r1", classLoader);
+        XposedBridge.hookAllMethods(presenter, "J1", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!refresh() || !trace) return;
-                Log.i(TAG, "H1(" + siz(param.args[0]) + ", " + sizArray(param.args[1]) + ", camera "
-                    + param.args[2] + ") -> " + formats(param.getResult()));
+                Log.i(TAG, "J1(" + siz(param.args[0]) + ", " + sizArray(param.args[1]) + ", camera "
+                    + param.args[2] + ", arg3 " + (param.args.length > 3 ? param.args[3] : "-")
+                    + ") -> " + formats(param.getResult()));
             }
         });
         /*
@@ -108,8 +109,9 @@ public final class LivePhotoFov {
          * canvas; the encoder format is kept in step by LiveClipSize. Only while the photo
          * watermark is on - without it the stock canvas and the scale answer above already match.
          */
-        Class<?> utils = XposedHelpers.findClass("oh.t2", classLoader);
-        XposedBridge.hookAllMethods(utils, "l", new XC_MethodHook() {
+        // sh.k2 is oh.t2 in 7.006.120 and m is its old l: the crop-preview decision.
+        Class<?> utils = XposedHelpers.findClass("sh.k2", classLoader);
+        XposedBridge.hookAllMethods(utils, "m", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!refresh() || !wanted) return;
                 if (!(param.args[1] instanceof Size) || !(param.getResult() instanceof Size)) return;
@@ -125,14 +127,17 @@ public final class LivePhotoFov {
                 if (trace) Log.i(TAG, "crop preview " + result + " -> " + preview);
             }
         });
-        Class<?> session = XposedHelpers.findClass("oh.e2", classLoader);
+        // sh.w1 is oh.e2 in 7.006.120 (the live session object); 424 kept j/k/x/o, so this trace
+        // prints real sizes. It is trace only, the fix itself does not depend on it.
+        Class<?> session = XposedHelpers.findClass("sh.w1", classLoader);
         XposedBridge.hookAllConstructors(session, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!refresh() || !trace) return;
-                Object e2 = param.thisObject;
-                Log.i(TAG, "session: preview=" + siz(field(e2, "j")) + " active=" + sizArray(field(e2, "k"))
-                    + " cropPreview=" + siz(field(e2, "x")));
-                Object encoder = field(e2, "o");
+                Object liveSession = param.thisObject;
+                Log.i(TAG, "session: preview=" + siz(field(liveSession, "j"))
+                    + " active=" + sizArray(field(liveSession, "k"))
+                    + " cropPreview=" + siz(field(liveSession, "x")));
+                Object encoder = field(liveSession, "o");
                 if (encoder == null) return;
                 Log.i(TAG, "encoder: input=" + siz(field(encoder, "X0"))
                     + " cropPreview=" + siz(field(encoder, "Y0")));
@@ -141,11 +146,12 @@ public final class LivePhotoFov {
     }
 
     /**
-     * {@code mh.b0.A8} takes every frame the clip encoder is fed and writes the scale into its
+     * {@code qh.y.A8} takes every frame the clip encoder is fed and writes the scale into its
      * metadata right before queueing it for the GL thread, so the answer has to be in place here.
      */
     private static void hookClip(final ClassLoader classLoader) throws Throwable {
-        Class<?> encoder = XposedHelpers.findClass("mh.b0", classLoader);
+        // qh.y is the clip encoder class (renamed by R8 in 424); A8, X0 and Y0 kept their names.
+        Class<?> encoder = XposedHelpers.findClass("qh.y", classLoader);
         XposedBridge.hookAllMethods(encoder, "A8", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 refresh();
@@ -180,7 +186,7 @@ public final class LivePhotoFov {
                 }
             }
         });
-        Class<?> pipeline = XposedHelpers.findClass("oh.n3", classLoader);
+        Class<?> pipeline = XposedHelpers.findClass("sh.j3", classLoader);
         XposedBridge.hookAllMethods(pipeline, "r", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 if (!refresh() || !trace || frames > 400) return;
@@ -224,7 +230,7 @@ public final class LivePhotoFov {
         stateAt = now;
         try {
             Object key = XposedHelpers.callStaticMethod(
-                XposedHelpers.findClass("cb.a", loader), "b", WATERMARK_KEY);
+                XposedHelpers.findClass("gb.a", loader), "b", WATERMARK_KEY);
             Object manager = XposedHelpers.callStaticMethod(
                 XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader),
                 "getInstance");
@@ -242,7 +248,7 @@ public final class LivePhotoFov {
         modeAt = now;
         try {
             Object key = XposedHelpers.callStaticMethod(
-                XposedHelpers.findClass("cb.a", loader), "b", MODE_KEY);
+                XposedHelpers.findClass("gb.a", loader), "b", MODE_KEY);
             Object manager = XposedHelpers.callStaticMethod(
                 XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader),
                 "getInstance");

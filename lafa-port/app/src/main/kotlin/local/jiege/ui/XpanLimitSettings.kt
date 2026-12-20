@@ -1,16 +1,7 @@
 package local.jiege.ui
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import local.jiege.settings.ModuleSettings
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.Slider
 
 /**
  * A slider bound to one integer setting displayed with one decimal (value / 10); saved when the drag
@@ -26,21 +17,16 @@ internal fun SettingRangeTenths(
     note: String? = null,
     enabled: Boolean = true,
 ) {
-    var value by remember { mutableStateOf(store.getInt(key).coerceIn(min, max)) }
-    val shown = String.format(java.util.Locale.ROOT, "%.1f", value / 10f)
-    BasicComponent(
+    CouiSettingRange(
+        store = store,
+        key = key,
         title = title,
-        summary = if (note == null) shown else "$shown · $note",
-        bottomAction = {
-            Slider(
-                value = value.toFloat(),
-                onValueChange = { value = Math.round(it).coerceIn(min, max) },
-                onValueChangeFinished = { store.setInt(key, value) },
-                enabled = enabled,
-                valueRange = min.toFloat()..max.toFloat(),
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        },
+        min = min,
+        max = max,
+        step = 1,
+        note = note,
+        scaled = true,
+        enabled = enabled,
     )
 }
 

@@ -23,10 +23,12 @@ public final class RawThumbnailOrientation {
 
     public static void install(ClassLoader loader) {
         try {
-            Class<?> controller = XposedHelpers.findClass("aq.f2", loader);
+            // 7.006.424 names: cq.q2 (controller; fields d/h kept), eq.e (RAW data),
+            // refresh H(I)V (the int-animation path), ThumbImageView.q2.
+            Class<?> controller = XposedHelpers.findClass("cq.q2", loader);
             Class<?> thumbnail = XposedHelpers.findClass(
                     "com.oplus.camera.control.ThumbImageView", loader);
-            Class<?> data = XposedHelpers.findClass("cq.e", loader);
+            Class<?> data = XposedHelpers.findClass("eq.e", loader);
             Field viewField = XposedHelpers.findField(controller, "d");
             Field dataField = XposedHelpers.findField(controller, "h");
             Field mime = XposedHelpers.findField(data, "c");
@@ -36,8 +38,8 @@ public final class RawThumbnailOrientation {
             Field original = XposedHelpers.findField(data, "g");
             Field upright = XposedHelpers.findField(data, "h");
 
-            var refresh = XposedHelpers.findMethodExact(controller, "F", int.class);
-            var show = XposedHelpers.findMethodExact(thumbnail, "r2", Bitmap.class,
+            var refresh = XposedHelpers.findMethodExact(controller, "H", int.class);
+            var show = XposedHelpers.findMethodExact(thumbnail, "q2", Bitmap.class,
                     int.class, boolean.class, boolean.class);
 
             XposedBridge.hookMethod(refresh, new XC_MethodHook() {

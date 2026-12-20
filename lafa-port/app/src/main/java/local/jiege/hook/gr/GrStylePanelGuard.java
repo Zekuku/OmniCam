@@ -11,19 +11,20 @@ import local.jiege.hook.common.Symbols;
 /**
  * GR's own style panel (gr_style_layout) instead of the master effect bar.
  *
- * <p>{@code kf.n.E2} (openBasicEffectMenu) decides which panel to build before it looks at the
- * mode: when {@code com.oplus.feature.effect.style.support} is true it builds {@code nf.i1}
- * (master_style_layout, the master effect bar), and only when the tag is false does it reach the
- * GR branch and build {@code nf.r} (gr_style_layout, the GR filter types and image settings).
+ * <p>{@code nf.q.H2} (openBasicEffectMenu) decides which panel to build before it looks at the
+ * mode: when {@code com.oplus.feature.effect.style.support} is true it builds the master panel
+ * (layout {@code master_style_layout}, the master effect bar), and only when the tag is false does
+ * it reach the GR branch and build the GR panel (layout {@code gr_style_layout}, the GR filter
+ * types and image settings).
  * {@link local.jiege.hook.mastermode.MasterModeUnlock} turns that vendor tag on for the master
  * mode; the tag is global, so on the stock GR mode the style button opened the master bar.
  *
- * <p>E2 also reuses the panel cached in field {@code k} without rebuilding, so a panel built in
+ * <p>H2 also reuses the panel cached in field {@code k} without rebuilding, so a panel built in
  * one mode followed the presenter into the other. The presenter is per activity, not per mode.
  *
  * <p>{@code GrModeHooks} already carries both guards for the GR port, but the port only runs
  * outside lafa; lafa keeps the stock GR mode, so the guards are installed here: answer false for
- * the style tag while E2 runs in GR, and release a cached panel of another mode on the way in.
+ * the style tag while H2 runs in GR, and release a cached panel of another mode on the way in.
  *
  * <p>Marker {@code files/jiege/gr_style_panel_off} restores the old behaviour without uninstalling.
  */
@@ -44,12 +45,12 @@ public final class GrStylePanelGuard {
         final Symbols symbols = Symbols.get();
         final ThreadLocal<Boolean> inGrMenu = new ThreadLocal<>();
         Log.guard(TAG, "GR style panel", () -> {
-            XposedHelpers.findAndHookMethod(symbols.cls("CaptureParams"), "E2", new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod(symbols.cls("CaptureParams"), "H2", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                     if (!"gr".equals(symbols.get("FeaturePresenter.modeName", param.thisObject))) return;
                     Object panel = symbols.get("CaptureParams.panel", param.thisObject);
                     if (panel != null && !symbols.cls("GrChips").isInstance(panel)) {
-                        // A panel built in another mode; drop it so E2 builds the GR one.
+                        // A panel built in another mode; drop it so H2 builds the GR one.
                         symbols.call("CaptureParams.releasePanel", param.thisObject);
                     }
                     inGrMenu.set(Boolean.TRUE);
@@ -65,7 +66,7 @@ public final class GrStylePanelGuard {
                     }
                 }
             });
-            // E2 checks the tag before the GR branch; in GR answer it as the stock build would.
+            // H2 checks the tag before the GR branch; in GR answer it as the stock build would.
             XposedHelpers.findAndHookMethod(CAMERA_CONFIG, classLoader, "getConfigBooleanValue",
                 String.class, new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
@@ -74,7 +75,7 @@ public final class GrStylePanelGuard {
                     }
                 });
             // One cached panel is shared by every mode; release it when switching into GR or
-            // master so the next E2 builds that mode's own panel.
+            // master so the next H2 builds that mode's own panel.
             XposedBridge.hookMethod(symbols.method("CaptureParams.onModeSwitch"), new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     try {

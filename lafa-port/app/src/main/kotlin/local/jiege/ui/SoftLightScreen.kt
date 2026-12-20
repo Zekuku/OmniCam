@@ -1,24 +1,14 @@
 package local.jiege.ui
 
+import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.unit.dp
 import local.jiege.settings.ModuleSettings
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 
 private val LEVELS = listOf(
     Triple(ModuleSettings.SOFT_LIGHT_WEAK_HDF, "弱", "HDF"),
@@ -26,22 +16,20 @@ private val LEVELS = listOf(
     Triple(ModuleSettings.SOFT_LIGHT_STRONG_WHITE_MIST, "强", "白柔"),
 )
 
-/** 拍摄 tab section: the entry to the physical soft light page. */
 private val XPAN_CLEAN = listOf(
     ModuleSettings.XPAN_CLEAN_SMALL_MASK to "关闭小取景框的遮罩",
     ModuleSettings.XPAN_CLEAN_LARGE_MASK to "关闭大取景框的遮罩",
     ModuleSettings.XPAN_CLEAN_ANIMATION to "关闭显影动画",
 )
 
-internal fun LazyListScope.softLightItems(store: SettingsStore, cardModifier: Modifier, onOpen: () -> Unit) {
+/** 拍摄 tab section: the entry to the physical soft light page. */
+internal fun LazyListScope.softLightItems(store: SettingsStore, onOpen: () -> Unit) {
     item(key = "experimental") {
         val replaced = LEVELS.filter { store.get(it.first) }.joinToString("，") { "${it.second}挡为${it.third}" }
-        SmallTitle(text = "实验性功能")
-        Card(modifier = cardModifier) {
-            BasicComponent(
+        UiGroup(title = "实验性功能") {
+            CouiNavRow(
                 title = "物理柔光",
                 summary = replaced.ifEmpty { "未启用" },
-                endActions = { Icon(imageVector = MiuixIcons.Basic.ArrowRight, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary) },
                 onClick = onOpen,
             )
         }
@@ -52,24 +40,29 @@ internal fun LazyListScope.softLightItems(store: SettingsStore, cardModifier: Mo
 @Composable
 internal fun XpanCleanEntry(store: SettingsStore, onOpen: () -> Unit) {
     val cleaned = XPAN_CLEAN.filter { store.get(it.first) }.joinToString("，") { it.second.removePrefix("关闭") }
-    BasicComponent(
+    CouiNavRow(
         title = "XPAN取景净化",
         summary = if (cleaned.isEmpty()) "未启用" else "已关闭$cleaned",
-        endActions = { Icon(imageVector = MiuixIcons.Basic.ArrowRight, contentDescription = null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary) },
         onClick = onOpen,
     )
 }
 
 /** The physical soft light page: each stock soft light level can be replaced on its own. */
 @Composable
-internal fun SoftLightScreen(padding: PaddingValues, nestedScroll: NestedScrollConnection, store: SettingsStore) {
-    val cardModifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)
+internal fun SoftLightScreen(
+    contentPadding: PaddingValues,
+    overscrollEffect: OverscrollEffect,
+    listState: LazyListState,
+    store: SettingsStore,
+) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize().overScrollVertical().nestedScroll(nestedScroll),
-        contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        overscrollEffect = overscrollEffect,
     ) {
         item(key = "levels") {
-            Card(modifier = cardModifier) {
+            UiGroup {
                 for ((key, level, filter) in LEVELS) {
                     SettingSwitch(store = store, key = key, title = "${level}挡换成${filter}模拟")
                 }
@@ -79,7 +72,7 @@ internal fun SoftLightScreen(padding: PaddingValues, nestedScroll: NestedScrollC
         // native log), and its capture already follows the preview, so the switch would do nothing.
         if (!LafaSupport.isLafa) {
             item(key = "fusion") {
-                Card(modifier = cardModifier) {
+                UiGroup {
                     SettingSwitch(
                         store = store,
                         key = ModuleSettings.SOFT_LIGHT_NO_LOCAL_CONTRAST,
@@ -94,14 +87,20 @@ internal fun SoftLightScreen(padding: PaddingValues, nestedScroll: NestedScrollC
 
 /** XPAN取景净化: the small (framed) and large (full screen) viewfinder masks and the developing animation. */
 @Composable
-internal fun XpanCleanScreen(padding: PaddingValues, nestedScroll: NestedScrollConnection, store: SettingsStore) {
-    val cardModifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)
+internal fun XpanCleanScreen(
+    contentPadding: PaddingValues,
+    overscrollEffect: OverscrollEffect,
+    listState: LazyListState,
+    store: SettingsStore,
+) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize().overScrollVertical().nestedScroll(nestedScroll),
-        contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        overscrollEffect = overscrollEffect,
     ) {
         item(key = "parts") {
-            Card(modifier = cardModifier) {
+            UiGroup {
                 for ((key, title) in XPAN_CLEAN) {
                     SettingSwitch(store = store, key = key, title = title)
                 }

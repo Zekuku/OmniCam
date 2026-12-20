@@ -45,9 +45,13 @@ fi
 # 开关：config/wide21 存在，或者模块设置里 wide_21mm_stop=true，
 # 或者打开了「哈苏超清」——哈苏超清自己就要 0.9×（21mm）/ 2.7×（65mm）满幅，
 # 这两档要的是同一张 HAL 表（换镜头点 0.875 + pointZoom 2.7），不能再去依赖普通模式那两个开关。
-want() {
+wide_wanted() {
   [ -f "$FLAG" ] && return 0
-  [ -f "$APPPREFS" ] && grep -q 'name="wide_21mm_stop" value="true"' "$APPPREFS" 2>/dev/null && return 0
+  [ -f "$APPPREFS" ] && grep -q 'name="wide_21mm_stop" value="true"' "$APPPREFS" 2>/dev/null
+}
+
+want() {
+  wide_wanted && return 0
   [ -f "$APPPREFS" ] && grep -q 'name="hasselblad_hp" value="true"' "$APPPREFS" 2>/dev/null && return 0
   return 1
 }
@@ -61,7 +65,9 @@ stage() {
     cp -f "$TARGET" "$SRC" || return 1
     cp -f "$TARGET" "$WORK/stock.config"
   fi
-  awk -v r="$RATIO" -v pz="${WIDE21_POINTZOOM:-1}" -v w2="${WIDE2:-2.0}" '
+  photo42=0
+  wide_wanted && photo42=1
+  awk -v r="$RATIO" -v pz="${WIDE21_POINTZOOM:-1}" -v w2="${WIDE2:-2.0}" -v photo42="$photo42" '
     /^[ \t]*\[/ { sec = $0; gsub(/[ \t]/, "", sec); print; next }
     sec == "[SATSwitchRatio]" && /^[ \t]*#/ { print; next }
     sec == "[SATSwitchRatio]" && /CameraMinRatio[ \t]*=/ {
@@ -107,15 +113,19 @@ stage() {
     /^[ \t]*(subStrategyRatioRangeList|zoomRange)/ {
       gsub(/0\.9186/, r); print; next
     }
-    # 第七十六轮·续（默认开）：把自定义两档塞进 HAL 的「点变焦」档位表。HAL 只对表里的比值
+    # 把自定义档位加进 HAL 的「点变焦」档位表。HAL 只对表里的比值
     # 做平滑过渡（[SatSmoothZoom]），不在表里就硬切。WIDE21_POINTZOOM=0 可关掉这项。
     sec == "[DivideZoomRatio]" && /^[ \t]*pointZoomRatio_Default[ \t]*=/ && pz == "1" {
       split($0, parts, "="); head = parts[1]; body = parts[2]
-      n = split(body, f, ";"); cnt = 0; d1 = 0; d2 = 0
+      n = split(body, f, ";"); cnt = 0; d1 = 0; d2 = 0; d42 = 0
       for (i = 1; i <= n; i++) {
         t = f[i]; gsub(/^[ \t]+|[ \t]+$/, "", t)
         num = t + 0
         if (!d1 && num > 0.875) { cnt++; g[cnt] = "0.875"; d1 = 1 }
+        if (photo42 && !d42 && num >= 1.75) {
+          if (num > 1.75) { cnt++; g[cnt] = "1.75" }
+          d42 = 1
+        }
         if (!d2 && num > 2.7) { cnt++; g[cnt] = "2.7"; d2 = 1 }
         cnt++; g[cnt] = t
       }

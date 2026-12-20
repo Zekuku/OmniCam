@@ -21,16 +21,16 @@ import local.jiege.hook.common.Log;
  *
  * <p>Round 72 changed three config lists ({@code street.default.zoom.focal.length.config},
  * {@code available.sat.all.zoomvalues}, {@code sat.zoom.marked.zoomvalues}) and the wheel never
- * moved. The decompiled zoom presenter is {@code com.oplus.camera.feature.zoom.ui.e2}; this class
+ * moved. The decompiled zoom presenter is {@code com.oplus.camera.feature.zoom.ui.d2}; this class
  * prints every place that could be the source, without changing a single value:
  * <ul>
  *   <li>every {@code CameraConfig} reader (list / float / array) whose key mentions zoom, focal or
  *       lens, with the value the camera actually got;</li>
- *   <li>{@code yl.g} = ZoomValues: {@code f} / {@code l} (the "more lens" / "all zoomvalues" raw
+ *   <li>{@code bm.f} = ZoomValues: {@code f} / {@code l} (the "more lens" / "all zoomvalues" raw
  *       lists), {@code m} (per-mode list) and {@code n} (the "ratio(focal)" parser);</li>
- *   <li>{@code wl.i0.c2/d2}: the model's per-mode stop list and the lens-bag list;</li>
- *   <li>{@code e2.i(F)} = addClickPoints, {@code e2.t()} = the ratio-to-focal map the seek bar
- *       draws, {@code e2.x0()} = the sorted stop ratios, plus the {@code e2} lists themselves
+ *   <li>{@code zl.g0.i2/j2}: the model's per-mode stop list and the lens-bag list;</li>
+ *   <li>{@code d2.i(F)} = addClickPoints, {@code d2.u()} = the ratio-to-focal map the seek bar
+ *       draws, {@code d2.y0()} = the sorted stop ratios, plus the {@code d2} lists themselves
  *       ({@code b} click points, {@code c}, {@code d}, {@code e}, {@code f}, {@code g}).</li>
  * </ul>
  * Log tag {@code Wide21Wheel}; every distinct line is printed once.
@@ -41,12 +41,12 @@ public final class Wide21Wheel {
         new File("/data/user/0/com.oplus.camera/files/jiege/wide21w");
     private static final String CONFIG = "com.oplus.camera.configure.CameraConfig";
     /** ZoomValues / ZoomHelpUtil, obfuscated short names of this build. */
-    private static final String ZOOM_VALUES = "yl.g";
-    private static final String ZOOM_HELP = "yl.i";
-    private static final String ZOOM_UI = "com.oplus.camera.feature.zoom.ui.e2";
-    private static final String ZOOM_MODEL = "wl.i0";
-    /** vl.f : default wide focal length ("默认广角焦段") resolver. */
-    private static final String ZOOM_FOCAL = "vl.f";
+    private static final String ZOOM_VALUES = "bm.f";
+    private static final String ZOOM_HELP = "bm.h";
+    private static final String ZOOM_UI = "com.oplus.camera.feature.zoom.ui.d2";
+    private static final String ZOOM_MODEL = "zl.g0";
+    /** yl.f : default wide focal length ("默认广角焦段") resolver. */
+    private static final String ZOOM_FOCAL = "yl.f";
     private static final long CHECK_MS = 1000;
     private static final int LIMIT = 300;
 
@@ -139,7 +139,7 @@ public final class Wide21Wheel {
         return key != null && (key.contains("zoom") || key.contains("focal") || key.contains("lens"));
     }
 
-    // --- ZoomValues (yl.g): the raw config lists and the parsed stops ---------------------------
+    // --- ZoomValues (bm.f): the raw config lists and the parsed stops ---------------------------
 
     private static void installZoomValuesHooks(ClassLoader classLoader) {
         hookAll(ZOOM_VALUES, classLoader, "f", new XC_MethodHook() {
@@ -179,16 +179,16 @@ public final class Wide21Wheel {
     // --- model ---------------------------------------------------------------------------------
 
     private static void installModelHooks(ClassLoader classLoader) {
-        hookAll(ZOOM_MODEL, classLoader, "c2", new XC_MethodHook() {
+        hookAll(ZOOM_MODEL, classLoader, "i2", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!on()) return;
-                print("i0.c2(" + param.args[0] + ") = " + text(param.getResult()));
+                print("g0.i2(" + param.args[0] + ") = " + text(param.getResult()));
             }
         });
-        hookAll(ZOOM_MODEL, classLoader, "d2", new XC_MethodHook() {
+        hookAll(ZOOM_MODEL, classLoader, "j2", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!on()) return;
-                print("i0.d2() lens bag = " + text(param.getResult()));
+                print("g0.j2() lens bag = " + text(param.getResult()));
             }
         });
     }
@@ -200,37 +200,37 @@ public final class Wide21Wheel {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!on()) return;
                 if (param.args.length != 1) return;
-                print("e2.addClickPoint(" + param.args[0] + ")");
+                print("d2.addClickPoint(" + param.args[0] + ")");
                 float v = ((Number) param.args[0]).floatValue();
-                if (Math.abs(v - 1.16f) <= 5e-3f) print("e2.addClickPoint stack: " + stack());
+                if (Math.abs(v - 1.16f) <= 5e-3f) print("d2.addClickPoint stack: " + stack());
             }
         });
-        hookAll(ZOOM_UI, classLoader, "t", new XC_MethodHook() {
+        hookAll(ZOOM_UI, classLoader, "u", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!on()) return;
-                print("e2.t() ratio->focal = " + text(param.getResult()));
+                print("d2.u() ratio->focal = " + text(param.getResult()));
             }
         });
-        hookAll(ZOOM_UI, classLoader, "x0", new XC_MethodHook() {
+        hookAll(ZOOM_UI, classLoader, "y0", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!on()) return;
-                print("e2.x0() done | " + dumpUi(param.thisObject));
+                print("d2.y0() done | " + dumpUi(param.thisObject));
             }
         });
-        hookAll(ZOOM_UI, classLoader, "E", new XC_MethodHook() {
+        hookAll(ZOOM_UI, classLoader, "F", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!on()) return;
-                print("e2.E(seekbar params) | " + dumpUi(param.thisObject));
+                print("d2.F(seekbar params) | " + dumpUi(param.thisObject));
             }
         });
     }
 
-    /** vl.f.e(String mode) -> the "default wide stop" that seeds the base click point. */
+    /** yl.f.e(String mode) -> the "default wide stop" that seeds the base click point. */
     private static void installFocalHooks(ClassLoader classLoader) {
         hookAll(ZOOM_FOCAL, classLoader, "e", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!on()) return;
-                print("vl.f.e(" + param.args[0] + ") = " + text(param.getResult()));
+                print("yl.f.e(" + param.args[0] + ") = " + text(param.getResult()));
             }
         });
     }
@@ -322,7 +322,7 @@ public final class Wide21Wheel {
         }
         try {
             Class<?> type = value.getClass();
-            if (!"vl.g".equals(type.getName())) return String.valueOf(value);
+            if (!"yl.g".equals(type.getName())) return String.valueOf(value);
             Field ratio = type.getDeclaredField("a");
             Field focal = type.getDeclaredField("b");
             Field label = type.getDeclaredField("c");

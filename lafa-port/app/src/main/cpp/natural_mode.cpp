@@ -1081,6 +1081,10 @@ struct XpanHdrSite {
     const char *label;
 };
 
+// Offsets are relative to the dlsym()'d function. They follow camera 7.006.424
+// (RMX5200_17.0.2.300, libAlgoInterface.so sha256 4c05e556...); the 7.006.120 build had
+// hybridRawGetMetadataV3 +0x8088, doBasicToneProcessV1 +0x2f0c / +0x5988, everything else the
+// same. A layout drift is recovered by the unique-word scan in locateXpanHdrSite().
 static const XpanHdrSite kXpanHdrSites[] = {
     {"_ZN7android20hdrTransformRegisterEPNS_15AlgoProcessDataE", 0xd9c,
      0xd2c008cb, 0xd2c0084b, "xpan hdrTransformRegister(odtOnly)"},
@@ -1094,12 +1098,12 @@ static const XpanHdrSite kXpanHdrSites[] = {
      0x7100093f, 0x7100053f, "xpan hdrTransformRefProcess(GammaEnable)"},
     {"_ZN7android24hybridRawProcessStageOneEPNS_15AlgoProcessDataE", 0x164,
      0xf2c004c9, 0xf2c00449, "xpan hybridRawProcessStageOne(nonProf)"},
-    {"_ZN7android22hybridRawGetMetadataV3EPNS_15AlgoProcessDataEiP17HybridRawMetadata", 0x8088,
+    {"_ZN7android22hybridRawGetMetadataV3EPNS_15AlgoProcessDataEiP17HybridRawMetadata", 0x8118,
      0xf2c004cb, 0xf2c0044b, "xpan hybridRawGetMetadataV3(nonProf)"},
     {"_ZN7android20doBasicToneProcessV1EPNS_15OCamBasicToneV1EPNS_15AlgoProcessDataEiRKNSt3__16vectorINS4_12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEENS9_ISB_EEEEi",
-     0x2f0c, 0xf2c00cc9, 0xf2c00c49, "xpan doBasicToneProcessV1(emCamMode)"},
+     0x3028, 0xf2c00cc9, 0xf2c00c49, "xpan doBasicToneProcessV1(emCamMode)"},
     {"_ZN7android20doBasicToneProcessV1EPNS_15OCamBasicToneV1EPNS_15AlgoProcessDataEiRKNSt3__16vectorINS4_12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEENS9_ISB_EEEEi",
-     0x5988, 0x72b18009, 0x72b08009, "xpan doBasicToneProcessV1(algo84)"},
+     0x4ad0, 0x72b18009, 0x72b08009, "xpan doBasicToneProcessV1(algo84)"},
 };
 
 static constexpr size_t kXpanHdrSiteCount = sizeof(kXpanHdrSites) / sizeof(kXpanHdrSites[0]);
@@ -1108,7 +1112,35 @@ static std::mutex gXpanHdrLock;
 static void *gXpanHdrHandle = nullptr;
 static bool gXpanHdrApplied = false;
 static bool gXpanHdrSiteApplied[kXpanHdrSiteCount] = {};
+// Address each site was actually patched at (0 = never patched). Kept per site because an OTA can
+// move the instruction inside its function, so restoring has to use the address that was written.
+static uintptr_t gXpanHdrSiteAt[kXpanHdrSiteCount] = {};
 static std::atomic<bool> gXpanHdrWanted{false};
+
+// The exported symbol sizes in this library are unreliable (hdrTransformRefProcess reports 308 bytes
+// for a function whose patched instruction sits at +0x1c5c), so the fallback below looks in a small
+// window around the recorded offset instead of trusting a symbol extent. 8 KB either way covers every
+// drift seen so far (7.006.424 moved two sites by 0x90 / 0x11c and one by -0xeb8).
+constexpr uintptr_t kXpanHdrScanRadius = 0x2000;
+
+// Exact instruction word at the recorded offset, or — after a layout change — the single identical
+// word within the scan window. More than one hit means the position cannot be told apart, and the
+// site is left alone rather than patched at a guess.
+static bool locateXpanHdrSite(uintptr_t nominal, uint32_t original, uintptr_t *found) {
+    if (*reinterpret_cast<const uint32_t *>(nominal) == original) {
+        *found = nominal;
+        return true;
+    }
+    uintptr_t hit = 0;
+    for (uintptr_t at = nominal - kXpanHdrScanRadius; at <= nominal + kXpanHdrScanRadius; at += 4) {
+        if (*reinterpret_cast<const uint32_t *>(at) != original) continue;
+        if (hit != 0) return false;
+        hit = at;
+    }
+    if (hit == 0) return false;
+    *found = hit;
+    return true;
+}
 
 // TEMPORARY BISECT PROBE (remove once the XPAN colour bug is settled): a hex bitmask in
 // files/jiege/xpan_hdr_mask narrows which of the 9 sites are applied, so the sites can be bisected
@@ -1138,14 +1170,32 @@ static void applyXpanHdrSitesLocked(bool apply) {
             __android_log_print(ANDROID_LOG_WARN, kTag, "%s symbol not found", site.label);
             continue;
         }
-        const uintptr_t at = reinterpret_cast<uintptr_t>(fn) + site.offset;
+        const uintptr_t nominal = reinterpret_cast<uintptr_t>(fn) + site.offset;
         const bool want = apply && ((mask >> index) & 1u) != 0;
         if (want && !gXpanHdrSiteApplied[index]) {
-            gXpanHdrSiteApplied[index] =
-                patchInsn32(at, site.original, site.patched, site.label, "PATCHED");
+            uintptr_t at = 0;
+            if (!locateXpanHdrSite(nominal, site.original, &at)) {
+                // Log the mismatch exactly like before (the word found at the recorded offset), so an
+                // unpatched site stays visible in native_probe.log.
+                patchInsn32(nominal, site.original, site.patched, site.label, "PATCHED");
+                continue;
+            }
+            gXpanHdrSiteApplied[index] = patchInsn32(at, site.original, site.patched, site.label, "PATCHED");
+            if (!gXpanHdrSiteApplied[index]) continue;
+            gXpanHdrSiteAt[index] = at;
+            if (at != nominal) {
+                char moved[160];
+                std::snprintf(moved, sizeof moved, "%s moved +0x%zx -> +0x%zx", site.label,
+                              static_cast<size_t>(site.offset),
+                              static_cast<size_t>(at - reinterpret_cast<uintptr_t>(fn)));
+                hookProbe(moved);
+                __android_log_print(ANDROID_LOG_INFO, kTag, "%s", moved);
+            }
         } else if (!want && gXpanHdrSiteApplied[index]) {
+            const uintptr_t at = gXpanHdrSiteAt[index] ? gXpanHdrSiteAt[index] : nominal;
             patchInsn32(at, site.patched, site.original, site.label, "RESTORED");
             gXpanHdrSiteApplied[index] = false;
+            gXpanHdrSiteAt[index] = 0;
         }
     }
     gXpanHdrApplied = apply;
@@ -1178,7 +1228,60 @@ Java_local_jiege_hook_xpan_XpanHdrGate_nativeSetXpan(JNIEnv *, jclass, jboolean 
     setXpanHdrTransform(on == JNI_TRUE);
 }
 
-uintptr_t gAlgoInterfaceBase = 0;
+std::atomic<uintptr_t> gAlgoInterfaceBase{0};
+
+// 7.006.424 (RMX5200_17.0.2.300) re-laid out libAlgoInterface's .bss. Measured by mapping the
+// adrp/add references of hybridRawProcessStageOneRawAlign between the two builds: the face-mask
+// slot went .bss+0x20adb0 -> +0x20afa0, the sky-mask slot +0x20ae58 -> +0x20b048 (the pair keeps
+// its exact 0xA8 spacing), and hybridRawProcessStageOne shifts the globals it shares with the old
+// build the same way. NOTE: the shift is NOT one global constant for the whole image - the
+// .bss+0x209e** band moved by +0x7F0 - so a new slot must be re-derived, not assumed.
+//
+// Keeping the 7.006.120 numbers on 7.006.424 allocated the two remap tables into unrelated globals,
+// so capMode 34 kept handing Stage1PostProcCl NULL mask handles and the camera died inside
+// HwImageBuffer::getStride() (SIGSEGV fault 0x18, thread g_n0, latched 1024x768 = the mask size).
+// A plain photo taken earlier in the same session used to hide this, because the stock photo path
+// allocates the real static tables and XPAN simply reused them - hence "only crashes sometimes".
+constexpr uintptr_t kAlgoBssShift424 = 0x1f0;
+// The .bss start moved as well (120: 0x4b96160, 424: 0x4b7e970), so the +0x1F0 has to be applied
+// to the .bss-RELATIVE offset, never to the file vaddr. Getting this wrong still lands inside .bss
+// (so the write appears to work) but hits an unrelated global - that is exactly how the
+// light_up_coeff fallback missed its slot and hybridRawProcessStageOne died in the float-join
+// helper with a NULL array (fault 0x0, thread CapThread).
+constexpr uintptr_t kAlgoBssVaddr120 = 0x4b96160;
+constexpr uintptr_t kAlgoBssVaddr424 = 0x4b7e970;
+constexpr uintptr_t kAlgoRawAlignVaddr120 = 0x1fd11d8;
+constexpr uintptr_t kAlgoRawAlignVaddr424 = 0x1f7b470;
+// Written once by the library-load callback, read from capture threads: keep them atomic so the
+// publication is well defined rather than relying on dlopen ordering.
+std::atomic<uintptr_t> gAlgoInterfaceBssShift{0};
+std::atomic<uintptr_t> gAlgoInterfaceBssVaddr{0};
+std::atomic<bool> gAlgoInterfaceGlobalsKnown{false};
+
+// .bss-relative offsets (7.006.120 numbering), each checked against the 7.006.424 build:
+//   face/sky - hybridRawProcessStageOneRawAlign references bss+0x20adb0 / bss+0x20ae58 in 120 and
+//              bss+0x20afa0 / bss+0x20b048 in 424; the pair keeps its exact 0xA8 spacing
+//   lightUp  - hybridRawProcessStageOne loads [0x4d8bac0] (= bss+0x20d150 = 0x20cf60 + 0x1F0)
+//              right before the light_up_coeff wrapper call
+constexpr uintptr_t kBssFaceMask = 0x20adb0;
+constexpr uintptr_t kBssSkyMask = 0x20ae58;
+constexpr uintptr_t kBssLightUp = 0x20cf60;
+constexpr uintptr_t kBssApsBlack = 0x20d15c;
+constexpr uintptr_t kBssApplyBlack = 0x211180;
+// Probe-only slot (7.006.120 file vaddr 0x4da3200) holding the HybridRaw output descriptor pointer.
+constexpr uintptr_t kBssHybridRawOut = 0x20d0a0;
+
+/** .bss-relative offset (7.006.120 numbering) -> address in the running image.
+ *  Null when the loaded build is one we have no offsets for, so callers do nothing instead of
+ *  writing into an unrelated global. */
+static void *algoGlobal(uintptr_t bssOffset120) {
+    const uintptr_t base = gAlgoInterfaceBase.load(std::memory_order_relaxed);
+    if (!base || !gAlgoInterfaceGlobalsKnown.load(std::memory_order_relaxed)) return nullptr;
+    return reinterpret_cast<void *>(base +
+                                    gAlgoInterfaceBssVaddr.load(std::memory_order_relaxed) +
+                                    bssOffset120 +
+                                    gAlgoInterfaceBssShift.load(std::memory_order_relaxed));
+}
 
 using HybridRawGetMetaV3Fn = int (*)(void *, int, void *);
 HybridRawGetMetaV3Fn originalHybridRawGetMetaV3 = nullptr;
@@ -1222,10 +1325,9 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
                 std::memcpy(&engineFlag, metadata + 0x1c, sizeof(engineFlag));
                 std::memcpy(engineBlack, metadata + 0x12c, sizeof(engineBlack));
                 float halBlack[4]{};
-                if (gAlgoInterfaceBase) {
+                if (void *apsBlack = algoGlobal(kBssApsBlack)) {
                     // APS copies the four dynamic black-level values here when present.
-                    std::memcpy(halBlack, reinterpret_cast<const void *>(gAlgoInterfaceBase + 0x4da32bc),
-                                sizeof(halBlack));
+                    std::memcpy(halBlack, apsBlack, sizeof(halBlack));
                 }
                 std::snprintf(line, sizeof(line),
                               "xpan-raw-black frame=%d aps=%.2f,%.2f,%.2f,%.2f flag=%d "
@@ -1328,6 +1430,27 @@ using HybridRawStageOneRawAlignFn = int (*)(void *);
 HybridRawStageOneRawAlignFn originalHybridRawStageOneRawAlign = nullptr;
 using HybridRawInitRemapTableFn = int (*)(void **, int, int, int, bool);
 HybridRawInitRemapTableFn originalHybridRawInitRemapTable = nullptr;
+
+// The remap tables are lazily created from two different threads: the StageOne hook runs on the
+// algo thread (g_n0) and the Stage1PostProcCl hook on a CapThread. Serialize the check-and-allocate
+// so a cold XPAN capture can never allocate twice (leaking one table and publishing a torn pointer).
+static std::mutex gRemapTableLock;
+
+/** Returns the 1024x768 remap table in `slot`, creating it first when empty. `created` reports
+ *  whether this call is the one that allocated it. Null when the layout or the symbol is unknown.
+ *  Runs on whichever thread reaches the capture path first; the vendor init must not re-enter any
+ *  hook that calls this (it does not today, and the mutex is deliberately not recursive). */
+static void *ensureRemapTable(void **slot, bool *created) {
+    if (created) *created = false;
+    if (!slot) return nullptr;
+    std::lock_guard<std::mutex> guard(gRemapTableLock);
+    if (!*slot && originalHybridRawInitRemapTable) {
+        originalHybridRawInitRemapTable(slot, 1024, 768, 1, true);
+        if (created && *slot) *created = true;
+    }
+    return *slot;
+}
+
 using CropResizeTwoStepFn = int (*)(void *, void *, void *, void *, float, float, float, float, float,
                                     const void *, const void *, const void *, bool, bool, int);
 CropResizeTwoStepFn originalCropResizeTwoStep = nullptr;
@@ -1506,8 +1629,8 @@ void logXpanSensorCalibration(const void *algoData, int index) {
     uint8_t onlineBpc = 0;
     const bool haveOnlineBpc = readTag(0x811901c9, 1, onlineBpc);
     // Same lafa APS flag tested by hybridRawSetProcessParamV3 before copying the four floats.
-    if (gAlgoInterfaceBase) {
-        memory.read(gAlgoInterfaceBase + 0x4da72e0, applyDynamicBlack);
+    if (void *applyBlack = algoGlobal(kBssApplyBlack)) {
+        memory.read(reinterpret_cast<uintptr_t>(applyBlack), applyDynamicBlack);
     }
     std::snprintf(line, sizeof(line),
                   "xpan-sensor-cal frame=%d time=%lld black=%d:%.4f,%.4f,%.4f,%.4f white=%d:%d "
@@ -1568,11 +1691,15 @@ CopyZslMetaFn originalCopyZslMeta = nullptr;
 int hookedXpanCopyZslMeta(void *algoData, int bracketMode) {
     // The stock StageOne P010 dump uses this descriptor just before calling
     // copyZSLMetaData on the production path (libAlgoInterface EC79188D).
-    if (gXpanRaw16Probe && gAlgoInterfaceBase &&
-        reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == gAlgoInterfaceBase + 0x1fef670) {
+    if (gXpanRaw16Probe && gAlgoInterfaceBase.load(std::memory_order_relaxed) &&
+        // 0x1fef670 is a 7.006.120 *code* vaddr; on a newer build this probe simply never fires.
+        reinterpret_cast<uintptr_t>(__builtin_return_address(0)) ==
+            gAlgoInterfaceBase.load(std::memory_order_relaxed) + 0x1fef670) {
         const XpanReadableMemory memory;
         uintptr_t hybridRaw = 0;
-        if (memory.read(gAlgoInterfaceBase + 0x4da3200, hybridRaw) && hybridRaw) {
+        void *descriptorSlot = algoGlobal(kBssHybridRawOut);
+        if (descriptorSlot && memory.read(reinterpret_cast<uintptr_t>(descriptorSlot), hybridRaw) &&
+            hybridRaw) {
             const uintptr_t descriptor = hybridRaw + 0x500;
             XpanColorPlanes planes{};
             memory.read(descriptor + 0x18, planes.y);
@@ -2212,6 +2339,64 @@ struct XpanRaw16InputProbe {
     }
 };
 
+// Stage1PostProcCl::process(CLBuffer const& in, CLBuffer& out, void* faceMask, void* skyMask,
+//                         HdrSize const&, HdrSize const&)
+// Installed for every capture but only acts inside XPAN: it hands the remap tables to the callee
+// when the stock caller passes NULL, which is the XPAN cold-session crash (see the note inside).
+using Stage1PostProcClProcessFn = int (*)(void *, const void *, void *, void *, void *,
+                                          const void *, const void *);
+Stage1PostProcClProcessFn originalStage1PostProcClProcess = nullptr;
+
+int hookedStage1PostProcClProcess(void *self, const void *inBuf, void *outBuf, void *faceMask,
+                                  void *skyMask, const void *inSize, const void *outSize) {
+    // The XPAN capture case (capMode 34) reaches Stage1PostProcCl before the stock code has
+    // allocated the face/sky remap tables, and the caller then hands NULL for both. Wrapping a
+    // NULL handle into a CLBuffer makes HwImageBuffer::create return null and the immediately
+    // following ->getStride() is the SIGSEGV at 0x18 (thread g_n0, x2/x3 = 1024x768). Passing the
+    // tables here is exactly what a preceding normal photo used to do by leaving its static
+    // tables behind, which is why XPAN only crashed on a cold session.
+    if (access(kXpanRawCaseMarker, F_OK) == 0) {
+        bool substitutedFace = false;
+        bool substitutedSky = false;
+        const bool faceMissing = faceMask == nullptr;
+        const bool skyMissing = skyMask == nullptr;
+        if (faceMissing) {
+            faceMask = ensureRemapTable(reinterpret_cast<void **>(algoGlobal(kBssFaceMask)), nullptr);
+            substitutedFace = faceMask != nullptr;
+        }
+        if (skyMissing) {
+            skyMask = ensureRemapTable(reinterpret_cast<void **>(algoGlobal(kBssSkyMask)), nullptr);
+            substitutedSky = skyMask != nullptr;
+        }
+        // Only when the caller really handed us nothing: that is the abnormal case worth a log,
+        // and it stays cheap because a healthy capture substitutes neither argument.
+        static std::atomic<int> logged{0};
+        if ((faceMissing || skyMissing) && logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+            char line[224];
+            std::snprintf(line, sizeof line,
+                          "xpan stage1pp null mask: supplied face=%d sky=%d (missing face=%d sky=%d)",
+                          substitutedFace ? 1 : 0, substitutedSky ? 1 : 0, faceMissing ? 1 : 0,
+                          skyMissing ? 1 : 0);
+            hookProbe(line);
+            if ((faceMissing && !faceMask) || (skyMissing && !skyMask)) {
+                // Nothing to substitute: unknown .bss layout or the init symbol did not resolve.
+                // The capture is heading for the 0x18 SIGSEGV again, so leave a breadcrumb.
+                hookProbe("xpan stage1pp substitute unavailable: layout or init symbol missing");
+            }
+        }
+    }
+    if (!originalStage1PostProcClProcess) {
+        // hookExport only installs after resolving the original, so this should be unreachable;
+        // say so once instead of silently returning a stage-1 failure for every capture.
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true, std::memory_order_relaxed)) {
+            hookProbe("xpan stage1pp hook has no original to call");
+        }
+        return -1;
+    }
+    return originalStage1PostProcClProcess(self, inBuf, outBuf, faceMask, skyMask, inSize, outSize);
+}
+
 int hookedHybridRawStageOneRawAlign(void *algoData) {
     int ret;
     {
@@ -2223,14 +2408,30 @@ int hookedHybridRawStageOneRawAlign(void *algoData) {
     int32_t capMode =
         algoData ? *reinterpret_cast<const int32_t *>(static_cast<const char *>(algoData) + 0x18) : -1;
     if (capMode == 34 && access(kXpanRawCaseMarker, F_OK) == 0 && ret == 0 &&
-        gAlgoInterfaceBase != 0 && originalHybridRawInitRemapTable) {
-        void **pFaceMask = reinterpret_cast<void **>(gAlgoInterfaceBase + 0x4da0f10);
-        void **pSkyMask = reinterpret_cast<void **>(gAlgoInterfaceBase + 0x4da0fb8);
-        if (!*pFaceMask) {
-            originalHybridRawInitRemapTable(pFaceMask, 1024, 768, 1, true);
-        }
-        if (!*pSkyMask) {
-            originalHybridRawInitRemapTable(pSkyMask, 1024, 768, 1, true);
+        originalHybridRawInitRemapTable) {
+        // capMode 34 returns from hybridRawProcessProfStageOneRawAlign before the stock code
+        // allocates these two tables, so XPAN fills them for the vendor's own readers. This alone
+        // does NOT fix the Stage1PostProcCl crash: the caller copies the tables out of inParams
+        // before StageOne runs, so it still passes NULL. The argument substitution in
+        // hookedStage1PostProcClProcess is what actually stops the SIGSEGV - keep both.
+        bool createdFace = false;
+        bool createdSky = false;
+        void *face = ensureRemapTable(reinterpret_cast<void **>(algoGlobal(kBssFaceMask)),
+                                      &createdFace);
+        void *sky = ensureRemapTable(reinterpret_cast<void **>(algoGlobal(kBssSkyMask)),
+                                     &createdSky);
+        // Log only the cold case, and only while the raw16 probe marker is present: a healthy
+        // session finds the tables already there and stays quiet.
+        if ((createdFace || createdSky) && face && sky &&
+            access(kXpanRaw16ProbeMarker, F_OK) == 0) {
+            char line[208];
+            std::snprintf(line, sizeof line,
+                          "xpan mask tables created: capMode=%d face=%p sky=%p base=%p shift=%#zx",
+                          capMode, face, sky,
+                          reinterpret_cast<void *>(gAlgoInterfaceBase.load(
+                              std::memory_order_relaxed)),
+                          static_cast<size_t>(gAlgoInterfaceBssShift.load()));
+            hookProbe(line);
         }
     }
     return ret;
@@ -2248,10 +2449,10 @@ int hookedHybridRawStageOne(void *algoData) {
                     originalOplusSegmentProcess(algoData);
                 }
             }
-            if (gAlgoInterfaceBase != 0) {
+            if (float **lightUpCoeffPtr = reinterpret_cast<float **>(algoGlobal(kBssLightUp))) {
                 static float kFallbackLightUpCoeff[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-                float **lightUpCoeffPtr = reinterpret_cast<float **>(gAlgoInterfaceBase + 0x4da30c0);
                 if (!*lightUpCoeffPtr) {
+                    // StageOne ends with setArray("light_up_coeff", *this, 5); a null array aborts.
                     *lightUpCoeffPtr = kFallbackLightUpCoeff;
                 }
             }
@@ -2324,6 +2525,12 @@ void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle
                        reinterpret_cast<void *>(hookedCropResizeTwoStep),
                        reinterpret_cast<void **>(&originalCropResizeTwoStep), kTag);
         }
+        if (!originalStage1PostProcClProcess) {
+            hookExport(hook, handle,
+                       "_ZN16Stage1PostProcCl7processERKN9framework3ocl8CLBufferERS2_PvS6_RK7HdrSizeS9_",
+                       reinterpret_cast<void *>(hookedStage1PostProcClProcess),
+                       reinterpret_cast<void **>(&originalStage1PostProcClProcess), kTag);
+        }
     }
     // The 2DOL capture case (the photo pipeline with the HDR nodes) is gated on
     // sTurboRawNightLimiter, an exported byte of libAlgoInterface. While the marker exists the gate
@@ -2331,6 +2538,7 @@ void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle
     if (std::strstr(name, "libAlgoInterface.so")) {
         installApsProbe(hook, handle);
         installXpanHdrTransform(handle);
+        installPopSdrBasicTonePatch(handle);
         if (access(kXpanRaw16ProbeMarker, F_OK) == 0) {
             if (!originalCopyZslMeta) {
                 hookExport(hook, handle, "_ZN7android15copyZSLMetaDataEPNS_15AlgoProcessDataEi",
@@ -2388,10 +2596,51 @@ void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle
                        reinterpret_cast<void *>(hookedHybridRawStageOne),
                        reinterpret_cast<void **>(&originalHybridRawStageOne), kTag);
         }
-        if (!gAlgoInterfaceBase) {
+        if (!gAlgoInterfaceBase.load(std::memory_order_relaxed)) {
+            // The globals are addressed as base + .bss vaddr + offset, so the base has to be the
+            // module's load bias: dli_fbase gives it directly. Subtracting a hard-coded symbol vaddr
+            // (7.006.120: 0x1fd11d8) is the old scheme and breaks as soon as the ROM moves that
+            // symbol. The .bss vaddr and the per-forward global shift are picked below from the
+            // RawAlign vaddr, so an unknown build touches no global at all.
             void *sym = dlsym(handle, "_ZN7android32hybridRawProcessStageOneRawAlignEPNS_15AlgoProcessDataE");
-            if (sym) {
-                gAlgoInterfaceBase = reinterpret_cast<uintptr_t>(sym) - 0x1fd11d8;
+            Dl_info info{};
+            if (sym && dladdr(sym, &info) && info.dli_fbase) {
+                const uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+                gAlgoInterfaceBase.store(base, std::memory_order_relaxed);
+                const uintptr_t rawAlign = reinterpret_cast<uintptr_t>(sym) - base;
+                // Pick the .bss layout from the RawAlign vaddr instead of assuming one build: a
+                // future ROM update must not silently write the mask tables into unrelated globals.
+                if (rawAlign == kAlgoRawAlignVaddr424) {
+                    gAlgoInterfaceBssVaddr.store(kAlgoBssVaddr424, std::memory_order_relaxed);
+                    gAlgoInterfaceBssShift.store(kAlgoBssShift424, std::memory_order_relaxed);
+                    gAlgoInterfaceGlobalsKnown.store(true, std::memory_order_relaxed);
+                } else if (rawAlign == kAlgoRawAlignVaddr120) {
+                    gAlgoInterfaceBssVaddr.store(kAlgoBssVaddr120, std::memory_order_relaxed);
+                    gAlgoInterfaceBssShift.store(0, std::memory_order_relaxed);
+                    gAlgoInterfaceGlobalsKnown.store(true, std::memory_order_relaxed);
+                } else {
+                    gAlgoInterfaceBssVaddr.store(0, std::memory_order_relaxed);
+                    gAlgoInterfaceBssShift.store(0, std::memory_order_relaxed);
+                    gAlgoInterfaceGlobalsKnown.store(false, std::memory_order_relaxed);
+                }
+                const bool known = gAlgoInterfaceGlobalsKnown.load(std::memory_order_relaxed);
+                __android_log_print(known ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, kTag,
+                                    "algo interface base %p, RawAlign vaddr 0x%zx, bss shift %#zx%s",
+                                    reinterpret_cast<void *>(base), rawAlign,
+                                    static_cast<size_t>(gAlgoInterfaceBssShift.load()),
+                                    known ? "" : " (UNKNOWN layout, globals untouched)");
+            } else if (sym) {
+                // Keep the base for the code-vaddr probes, but never pretend to know the .bss layout:
+                // guessing it here is exactly the bug this round removed (the base would be 0x55d68
+                // low on 7.006.424 and every global write would land in unrelated memory).
+                gAlgoInterfaceBase.store(reinterpret_cast<uintptr_t>(sym) - kAlgoRawAlignVaddr120,
+                                         std::memory_order_relaxed);
+                gAlgoInterfaceBssVaddr.store(0, std::memory_order_relaxed);
+                gAlgoInterfaceBssShift.store(0, std::memory_order_relaxed);
+                gAlgoInterfaceGlobalsKnown.store(false, std::memory_order_relaxed);
+                __android_log_print(ANDROID_LOG_WARN, kTag,
+                                    "algo interface base from 7.006.120 constant, dladdr failed; "
+                                    ".bss layout unknown, globals disabled");
             }
         }
         if (!originalHybridRawStageOneRawAlign) {

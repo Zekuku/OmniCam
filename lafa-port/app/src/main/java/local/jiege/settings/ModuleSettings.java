@@ -20,10 +20,19 @@ public final class ModuleSettings {
     /** POP captures as SDR (8-bit JPEG) instead of Ultra HDR. */
     public static final String POP_SDR_STYLE = "pop_sdr_style";
 
+    /** Style for common shutter sounds. The camera loads the selected sound on restart. */
+    public static final String SHUTTER_SOUND = "shutter_sound";
+    public static final int SHUTTER_SOUND_MODERN = 0;
+    public static final int SHUTTER_SOUND_RETRO = 1;
+    public static final int SHUTTER_SOUND_XPAN = 2;
+    public static final int SHUTTER_SOUND_GR = 3;
+
     /** Shutter sound: master switch for the two cases below. */
     public static final String SHUTTER_ALWAYS = "shutter_always";
     public static final String SHUTTER_IN_SILENT = "shutter_in_silent";
     public static final String SHUTTER_IN_VIBRATE = "shutter_in_vibrate";
+    /** Play the shutter on the media stream when Android routes media to headphones. */
+    public static final String SHUTTER_KEEP_MEDIA = "shutter_keep_media";
     /** Shutter sound: own volume (SHUTTER_VOLUME percent, on the media stream) in every ringer mode. */
     public static final String SHUTTER_VOLUME_CUSTOM = "shutter_volume_custom";
     /** Integer setting, 0-100. */
@@ -89,53 +98,8 @@ public final class ModuleSettings {
      */
     public static final String ZOOM_EXTRA_STOPS = "zoom_extra_stops";
 
-    /**
-     * 调色盘：开启后模块挂 X9U/X10 的四个 BasicTone 库、三份相机配置（含 aps_algo_color_palette）、
-     * basictone palette 数据与 X10 SDK dex，并装上成片 capture hook，相机里出现调色盘入口
-     * （普通拍照等），取景器与成片都会套用。关闭=完全回原厂（原厂 libBasicTonePhoto、配置里 0 处
-     * palette、无挂载）。默认关；切换后相机会被守护进程自动关一次，下次打开生效。
-     */
-    public static final String PALETTE = "palette";
-
-
-    /** Master mode: restore effects that the normal-mode version of a filter has. */
+    /** Master mode: the 霓虹 effect of the master 800T filter (the master grain hook reads it). */
     public static final String MASTER_EFFECT_NEON = "master_effect_neon";
-    public static final String MASTER_EFFECT_PORTRA = "master_effect_portra";
-
-    /** Master colour (MasterLooks): family index, and the chosen Lumix style / film. Integer settings. */
-    public static final String MASTER_LOOK = "master_look";
-    public static final String MASTER_LOOK_OPPO = "master_look_oppo";
-    public static final String MASTER_HNCS_INTENT = "master_hncs_intent";
-    public static final String MASTER_HNCS_CURVE = "master_hncs_curve";
-    public static final String MASTER_LOOK_LUMIX = "master_look_lumix";
-    public static final String MASTER_LOOK_FILM = "master_look_film";
-    public static final String MASTER_LOOK_PRINT = "master_look_print";
-    // Backend controls; intentionally not displayed in the settings UI yet. Percent, 50..150.
-    public static final String MASTER_FILM_DENSITY_C = "master_film_density_c";
-    public static final String MASTER_FILM_DENSITY_M = "master_film_density_m";
-    public static final String MASTER_FILM_DENSITY_Y = "master_film_density_y";
-    public static final String MASTER_LOOK_CANON = "master_look_canon";
-    public static final String MASTER_LOOK_DARKTABLE = "master_look_darktable";
-    public static final String MASTER_LOOK_BASIC = "master_look_basic";
-    // Look parameters (MasterLooks.paramsFor): 1/100 of the displayed unit (EV, exponent, factor) or percent.
-    public static final String MASTER_BASIC_GAMMA = "master_basic_gamma";
-    public static final String MASTER_AGX_BLACK = "master_agx_black";
-    public static final String MASTER_AGX_WHITE = "master_agx_white";
-    public static final String MASTER_AGX_TOE = "master_agx_toe";
-    public static final String MASTER_AGX_SHOULDER = "master_agx_shoulder";
-    public static final String MASTER_FILMIC_BLACK = "master_filmic_black";
-    public static final String MASTER_FILMIC_WHITE = "master_filmic_white";
-    public static final String MASTER_SIGMOID_CONTRAST = "master_sigmoid_contrast";
-    public static final String MASTER_SIGMOID_HUE = "master_sigmoid_hue";
-    /** Master colour mode (MasterLooks.MODE_*): 0 replace the stock LMT, 1 blend with it. */
-    public static final String MASTER_LOOK_MODE = "master_look_mode";
-    /** Blend mode: how much of the chosen look replaces the stock tone / colour, percent (100 = all of it). */
-    public static final String MASTER_BLEND_TONE = "master_blend_tone";
-    public static final String MASTER_BLEND_COLOUR = "master_blend_colour";
-    /** Master colour exposure compensation in 1/100 EV on top of the engine default (no UI yet). */
-    public static final String MASTER_LOOK_EXPOSURE = "master_look_exposure";
-    /** Master colour exposure alignment to the stock look (MasterAlign.*): added to the exposure compensation. */
-    public static final String MASTER_ALIGN = "master_align";
 
     /** Normal video: keep normal filters at 4K30 / 4K60 / 1080p60 (stock falls back to 1080p30). */
     public static final String VIDEO_FILTER_HIGH_SPEC = "video_filter_high_spec";
@@ -151,6 +115,10 @@ public final class ModuleSettings {
     public static final String NATURAL_MODE = "natural_mode";
     public static final String NATURAL_NO_AI_DETAIL = "natural_no_ai_detail";
     public static final String NATURAL_NO_LCE = "natural_no_lce";
+    public static final String NATURAL_NO_SUNSET = "natural_no_sunset";
+    public static final String NATURAL_NO_LDR = "natural_no_ldr";
+    public static final String NATURAL_NO_TELE_SR = "natural_no_tele_sr";
+    public static final String NATURAL_NO_TELE_CONTRAST = "natural_no_tele_contrast";
     public static final String NATURAL_SOFTEN = "natural_soften";
 
     /**
@@ -264,9 +232,6 @@ public final class ModuleSettings {
      */
     public static final String HP_ZOOM_EXTEND = "hp_zoom_extend";
 
-    /** Photo, portrait and 哈苏超清 (with its palette) list the master filters in the master order (applies after the camera restarts). */
-    public static final String NORMAL_FOLLOWS_MASTER = "normal_follows_master";
-
     /** Experimental: replace a stock soft light level with a physically simulated filter (applies when the camera opens). */
     public static final String SOFT_LIGHT_WEAK_HDF = "soft_light_weak_hdf";
     public static final String SOFT_LIGHT_MEDIUM_BLACK_MIST = "soft_light_medium_black_mist";
@@ -299,6 +264,9 @@ public final class ModuleSettings {
     public static final int FILTER_PANEL_SWIPE_UP = 1;
     public static final int FILTER_PANEL_LONG_PRESS = 2;
 
+    /** Use the HDR image brightness policy for the camera viewfinder. */
+    public static final String VIEWFINDER_HDR = "viewfinder_hdr";
+
     private ModuleSettings() {}
 
     public static String defaultString(String key) {
@@ -317,23 +285,11 @@ public final class ModuleSettings {
         if (XPAN_LIMIT_DRC.equals(key)) return 15;
         if (UNLOCK_25MP_ISO.equals(key)) return 12800;
         if (UNLOCK_25MP_SHUTTER.equals(key)) return 1000;
+        if (SHUTTER_SOUND.equals(key)) return SHUTTER_SOUND_MODERN;
         if (SHUTTER_VOLUME.equals(key)) return 60;
         if (FILTER_PANEL_TRIGGER.equals(key)) return FILTER_PANEL_SWIPE_UP;
         if (HP_LIVE_COLOR_MODE.equals(key)) return HP_LIVE_COLOR_HLG2020;
         if (NATURAL_SOFTEN.equals(key)) return 0;
-        if (MASTER_FILM_DENSITY_C.equals(key) || MASTER_FILM_DENSITY_M.equals(key) || MASTER_FILM_DENSITY_Y.equals(key)) return 100;
-        if (MASTER_LOOK_PRINT.equals(key) || MASTER_HNCS_INTENT.equals(key) || MASTER_HNCS_CURVE.equals(key)) return 0;
-        if (MASTER_LOOK.equals(key)) return MasterLooks.isLafa()
-            ? MasterLooks.FAMILY_OPPO : MasterLooks.FAMILY_HNCS;
-        Integer parameter = MasterLooks.paramDefault(key);
-        if (parameter != null) return parameter;
-        if (MASTER_LOOK_MODE.equals(key)) return MasterLooks.MODE_REPLACE;
-        if (MASTER_BLEND_TONE.equals(key) || MASTER_BLEND_COLOUR.equals(key)) return 100;
-        if (MASTER_LOOK_OPPO.equals(key) || MASTER_LOOK_LUMIX.equals(key) || MASTER_LOOK_FILM.equals(key) || MASTER_LOOK_EXPOSURE.equals(key) || MASTER_ALIGN.equals(key)
-                || MASTER_LOOK_CANON.equals(key) || MASTER_LOOK_DARKTABLE.equals(key)
-                || MASTER_LOOK_BASIC.equals(key)) {
-            return 0;
-        }
         throw new IllegalArgumentException("Unknown integer setting " + key);
     }
 
@@ -345,7 +301,9 @@ public final class ModuleSettings {
      */
     public static boolean defaultValue(String key) {
         switch (key) {
+            case VIEWFINDER_HDR:
             case SHUTTER_ALWAYS:
+            case SHUTTER_KEEP_MEDIA:
             case SHUTTER_VOLUME_CUSTOM:
             case VIDEO_FILTER_HIGH_SPEC:
             case POP_SDR_STYLE:
@@ -353,7 +311,6 @@ public final class ModuleSettings {
             case DUMP_RAW:
             case DUMP_CCM:
             case DUMP_HDRT:
-            case NORMAL_FOLLOWS_MASTER:
             case XPAN_WATERMARK_ISOLATION:
             case MODEL_SPOOF_WATERMARK:
             case MODEL_SPOOF_EXIF:
@@ -375,7 +332,6 @@ public final class ModuleSettings {
             case WIDE_21MM:
             case WIDE_21MM_REBASE:
             case WIDE_21MM_STOP:
-            case PALETTE:
             case ZOOM_EXTRA_STOPS:
             case LOG_CAPTURE:
             case POP_MODE:
@@ -388,11 +344,14 @@ public final class ModuleSettings {
             case SHUTTER_IN_SILENT:
             case SHUTTER_IN_VIBRATE:
             case MASTER_EFFECT_NEON:
-            case MASTER_EFFECT_PORTRA:
             case FLASH_PER_MODE:
             case LIVE_PHOTO_PER_MODE:
             case NATURAL_NO_AI_DETAIL:
             case NATURAL_NO_LCE:
+            case NATURAL_NO_SUNSET:
+            case NATURAL_NO_LDR:
+            case NATURAL_NO_TELE_SR:
+            case NATURAL_NO_TELE_CONTRAST:
             case VIDEO_OPEN_GATE:
                 return false;
             default:

@@ -5,8 +5,7 @@
 //   * BasicTone: the GR LMT/SC/CWCM tree (staged by service.sh) instead of the host ODM tree;
 //   * no artistic vignette from the V1 vignette parameters;
 //   * the Meishe V1 filter node (clarity, vignette, grain), run with the GR capture mode.
-// Master frames (capture mode 33) get the live master-colour LMT instead (master_color.cpp), unless
-// files/jiege/mastercolor/off exists.
+// Master frames (capture mode 33) keep the host LMT tree; the master look hooks are gone.
 // Offsets are for PMA110 Camera 7.006.77 (libAlgoInterface.so / libBasicTonePhoto*.so).
 #include <android/log.h>
 #include <cstdint>
@@ -17,6 +16,9 @@
 #include <unordered_map>
 
 #include "native_hooks.h"
+
+// libAlgoInterface handle, recorded by the GR port's hook; the master-colour engine used it.
+void *gAlgoInterfaceHandle = nullptr;
 
 namespace {
 
@@ -45,17 +47,15 @@ uintptr_t (*originalLoadLut)(void *, int);
 
 // getLmtParamsV1 runs per frame before BasicTone; remember which LUT tree belongs to each parameter
 // block so processCore/loadLut (which no longer see the frame) can pick it.
-enum Profile { kUnknown = -1, kHost = 0, kGr = 1, kMaster = 2 };
+enum Profile { kUnknown = -1, kHost = 0, kGr = 1 };
 struct FrameProfile {
     Profile profile = kHost;
-    bool master = false;  // a master capture, whatever LUT tree it uses
-    MasterColorCapture capture;
+    bool master = false;  // a master capture (kept for the LUT-slot hooks; its LMT tree stays host)
 };
 std::mutex profileMutex;
 std::unordered_map<void *, FrameProfile> frameProfiles;
 thread_local int activeProfile = kUnknown;
 thread_local bool activeMaster = false;
-thread_local std::string activeMasterDir;
 
 bool isGrFrame(void *frame) {
     void *settings = *reinterpret_cast<void **>(static_cast<char *>(frame) + 0x8110);
@@ -69,23 +69,6 @@ void getLmtParams(void *parameters, void *frame, int stage) {
     profile.profile = gr ? kGr : kHost;
     uint32_t mode = *reinterpret_cast<uint32_t *>(static_cast<char *>(frame) + 0x18);
     profile.master = !gr && mode == kMasterCaptureMode;
-    std::string look;
-    float exposureEv = 0, toneWeight = 1, colourWeight = 1;
-    std::array<float, 4> param{NAN, NAN, NAN, NAN};
-    std::array<float, 3> density{1, 1, 1};
-    if (!gr && mode == kMasterCaptureMode && masterColorLook(look, exposureEv, toneWeight, colourWeight, density, param)) {
-        // ProcessParam +0x3c is the frame CCT filled by getLmtParamsV1.
-        int cct = *reinterpret_cast<int32_t *>(static_cast<char *>(parameters) + 0x3c);
-        if (masterColorCaptureInfo(frame, cct, profile.capture)) {
-            profile.capture.look = look;
-            profile.capture.exposureEv = exposureEv;
-            profile.capture.toneWeight = toneWeight;
-            profile.capture.colourWeight = colourWeight;
-            profile.capture.density = density;
-            profile.capture.param = param;
-            profile.profile = kMaster;
-        }
-    }
     std::lock_guard<std::mutex> lock(profileMutex);
     frameProfiles[parameters] = profile;
 }
@@ -119,7 +102,6 @@ int filterProcessV2(void *frame, int stage) {
 uintptr_t processCore(void *object, void *input, void *output, void *parameters, void *metadata) {
     int previous = activeProfile;
     bool previousMaster = activeMaster;
-    std::string previousDir = activeMasterDir;
     activeProfile = kUnknown;
     activeMaster = false;
     FrameProfile profile;
@@ -136,17 +118,10 @@ uintptr_t processCore(void *object, void *input, void *output, void *parameters,
     if (known) {
         activeProfile = profile.profile;
         activeMaster = profile.master;
-        if (profile.profile == kMaster) {
-            // BasicTone_OGL::processCore logs Image +0 / +4 as the width and height.
-            int width = *static_cast<int32_t *>(input), height = static_cast<int32_t *>(input)[1];
-            activeMasterDir = masterColorCaptureDir(profile.capture, width, height);
-            if (activeMasterDir.empty()) activeProfile = kHost;
-        }
     }
     uintptr_t result = originalProcessCore(object, input, output, parameters, metadata);
     activeProfile = previous;
     activeMaster = previousMaster;
-    activeMasterDir = previousDir;
     return result;
 }
 
@@ -154,14 +129,13 @@ uintptr_t loadLut(void *object, int mode) {
     // Intermediate ODT passes carry no profile; they keep the object's current LUTs.
     if (activeProfile != kUnknown) {
         char *lmtPath = static_cast<char *>(object) + 0x008;  // 256-byte path buffer
-        const char *desired = activeProfile == kGr ? kGrLmtPath
-                            : activeProfile == kMaster ? activeMasterDir.c_str() : kHostLmtPath;
+        const char *desired = activeProfile == kGr ? kGrLmtPath : kHostLmtPath;
         if (std::strlen(desired) < 240 && std::strcmp(lmtPath, desired) != 0) {
             std::strcpy(lmtPath, desired);
             // The path is not part of the vendor cache key, so a profile switch forces a reload.
             *reinterpret_cast<int *>(static_cast<char *>(object) + 0xeb0) = -1;
             __android_log_print(ANDROID_LOG_INFO, kTag, "BasicTone profile=%s path=%s",
-                                activeProfile == kGr ? "GR" : activeProfile == kMaster ? "master-colour" : "host", desired);
+                                activeProfile == kGr ? "GR" : "host", desired);
         }
     }
     return originalLoadLut(object, mode);

@@ -18,7 +18,7 @@ import local.jiege.settings.ModuleSettings;
  * <p>实测（2026-11-06）：50MP 实况片段按 BT.2020 矩阵解出的 RGB 与封面的 sRGB 值逐块一致
  * （台灯/图标/金属罐/桌面差 2–4 级）；而普通模式的实况片段与封面按 BT.2020 才对得上。
  *
- * <p>做法：相机在 {@code oh.y1.H1} 里用
+ * <p>做法：相机在 {@code sh.r1.J1} 里用
  * {@code CameraConfig.getConfigIntArrayValue("com.oplus.camera.livephoto.color.dataspace.value")}
  * 决定实况编码的色彩（格式是 {@code [range, standard, transfer]}，不配时走 HDR 默认 {2,6,7}）。
  * 这里只在高像素模式建格式时把它答成 {@code {1,1,7}} = 全范围 / BT.709 / HLG：
@@ -27,8 +27,8 @@ import local.jiege.settings.ModuleSettings;
  */
 public final class HighPixelLiveColor {
     private static final String TAG = "HighPixelLiveColor";
-    private static final String PRESENTER = "oh.y1";
-    private static final String BUILD_FORMATS = "H1";
+    private static final String PRESENTER = "sh.r1";
+    private static final String BUILD_FORMATS = "J1";
     /** 类名来自反编译：com.oplus.camera.configure.CameraConfig。 */
     private static final String CAMERA_CONFIG = "com.oplus.camera.configure.CameraConfig";
     private static final String DATASPACE_KEY = "com.oplus.camera.livephoto.color.dataspace.value";
@@ -40,7 +40,7 @@ public final class HighPixelLiveColor {
     /** MediaFormat: COLOR_RANGE_FULL / COLOR_STANDARD_BT709 / COLOR_TRANSFER_HLG. */
     private static final int[] BT709_HLG = {1, 1, 7};
 
-    /** H1 调用的线程里是否在为高像素模式建实况格式（CameraConfig 的读取发生在 H1 内部）。 */
+    /** J1 调用的线程里是否在为高像素模式建实况格式（CameraConfig 的读取发生在 J1 内部）。 */
     private static final ThreadLocal<Boolean> HIGH_PIXEL = new ThreadLocal<>();
 
     private static boolean logged;
@@ -121,7 +121,7 @@ public final class HighPixelLiveColor {
         modeCheckedAt = now;
         try {
             Object key = XposedHelpers.callStaticMethod(
-                XposedHelpers.findClass("cb.a", loader), "b", MODE_KEY);
+                XposedHelpers.findClass("gb.a", loader), "b", MODE_KEY);
             Object manager = XposedHelpers.callStaticMethod(
                 XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader), "getInstance");
             Object value = XposedHelpers.callMethod(manager, "b", key, "common");

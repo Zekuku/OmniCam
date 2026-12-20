@@ -36,12 +36,16 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <dlfcn.h>
 #include <map>
+#include <sys/mman.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
 #include "native_hooks.h"
+#include "pop_adjust_still.h"  // F4: row-pair P010 loop, host-testable
 
 namespace {
 
@@ -80,7 +84,7 @@ void main() {
 )";
 
 const char *kAdjustFragment = R"(#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 vUv;
 uniform sampler2D uSrc;
 uniform float uSat;
@@ -88,6 +92,16 @@ uniform float uLight;
 uniform float uTone;
 uniform float uTemp;
 out vec4 fragColor;
+
+// Round 72: highlights used to be clipped per channel at 1.0. Each channel reaches 1.0 at a
+// different input, so the clip contour shifted hue and showed up as coloured bands on smooth
+// gradients (the M4.2 彩虹纹 report). The luma now rolls off through a C1 shoulder and all three
+// channels are scaled by the same factor, so the hue is preserved and no channel clips alone.
+float shoulder(float y) {
+    const float knee = 0.75;
+    if (y <= knee) return y;
+    return knee + (1.0 - knee) * (1.0 - exp(-(y - knee) / (1.0 - knee)));
+}
 
 void main() {
     vec3 c = texture(uSrc, vUv).rgb;
@@ -111,17 +125,33 @@ void main() {
     float vibrance = uSat * (1.0 - clamp(spread * 1.6, 0.0, 1.0));
     c = mix(vec3(luma), c, 1.0 + 1.2 * vibrance);
 
+    // Luminance-preserving shoulder; a negative luma keeps the plain ratio (shoulder(y) == y).
+    float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    if (y > 1e-5) c *= shoulder(y) / y;
     fragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
 )";
 
 const char *kCopyFragment = R"(#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 vUv;
 uniform sampler2D uSrc;
+uniform float uDither;
 out vec4 fragColor;
+
+// 4x4 Bayer, -0.5..+0.5 LSB. The scratch is 16F, but the caller's texture is 8-bit, so the last
+// quantisation is where a smooth HLG gradient still bands; the dither spends that error instead.
+const float kDither[16] = float[16](
+     0.0,  8.0,  2.0, 10.0,
+    12.0,  4.0, 14.0,  6.0,
+     3.0, 11.0,  1.0,  9.0,
+    15.0,  7.0, 13.0,  5.0);
+
 void main() {
-    fragColor = vec4(texture(uSrc, vUv).rgb, 1.0);
+    vec3 c = texture(uSrc, vUv).rgb;
+    ivec2 p = ivec2(mod(gl_FragCoord.xy, 4.0));
+    float d = (kDither[p.y * 4 + p.x] + 0.5) / 16.0 - 0.5;
+    fragColor = vec4(c + d * uDither, 1.0);
 }
 )";
 
@@ -207,17 +237,18 @@ struct GlState {
     GLuint adjust = 0, copy = 0, vao = 0;
     GLuint scratch = 0, scratchFbo = 0;
     int width = 0, height = 0;
-    int format = 0;  // internal format of the scratch, 0 = GL_RGBA8
+    int format = 0;  // internal format the scratch was allocated with (0 = not allocated yet)
 };
 
 std::map<EGLContext, GlState> gStates;
 
 /** Fullscreen triangle into `fbo`, sampling `source` with the given program. */
-void drawInto(GLuint fbo, int width, int height, GLuint program, GLuint source) {
+void drawInto(GLuint fbo, int width, int height, GLuint program, GLuint source, float dither) {
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glViewport(0, 0, width, height);
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "uSrc"), 0);
+    glUniform1f(glGetUniformLocation(program, "uDither"), dither);
     glBindSampler(0, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, source);
@@ -257,6 +288,7 @@ struct P010Still {
     int matrix = 2, range = 1;
     float kr = 0.2627f, kb = 0.0593f;
     float yScale = 876.0f, cScale = 896.0f;
+    float yOff = 0.0f;   // 64 for limited range, set by adjustP010Still
     bool msb = false;
 
     uint16_t get(const uint16_t *p) const { return msb ? uint16_t(*p >> 6) : uint16_t(*p & 0x3ff); }
@@ -283,6 +315,7 @@ bool readP010Still(const void *info, P010Still &img) {
     bool full = img.range == 1;
     img.yScale = full ? 1023.0f : 876.0f;
     img.cScale = full ? 1023.0f : 896.0f;
+    img.yOff = full ? 0.0f : 64.0f;   // F4: the transform lives in the header, so set it here
     for (int r = 0; r < img.h && !img.msb; r += 97) {
         const uint16_t *row = img.row(r);
         for (int x = 0; x < img.w; x += 13)
@@ -291,74 +324,16 @@ bool readP010Still(const void *info, P010Still &img) {
     return true;
 }
 
-inline uint16_t clampStill(float v) { return uint16_t(std::lround(std::clamp(v, 0.0f, 1023.0f))); }
-
 void adjustP010Still(P010Still &img) {
-    const float sat = gSat.load(), light = gLight.load(), tone = gTone.load(), temp = gTemp.load();
-    if (sat == 0.0f && light == 0.0f && tone == 0.0f && temp == 0.0f) return;
-    const float kr = img.kr, kb = img.kb, kg = 1.0f - kr - kb;
-    const bool full = img.range == 1;
-    const float yOff = full ? 0.0f : 64.0f;
-    const int w = img.w, h = img.h;
+    const pop_still::Values v{gSat.load(), gLight.load(), gTone.load(), gTemp.load()};
+    if (v.sat == 0.0f && v.light == 0.0f && v.tone == 0.0f && v.temp == 0.0f) return;
+    // F4: one row pair per block; both luma rows are written and the U/V pair only once, so no row
+    // is skipped and no pixel is transformed twice (see pop_adjust_still.h).
     int threads = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
     std::vector<std::thread> pool;
-    for (int t = 0; t < threads; t++) {
-        pool.emplace_back([&, t] {
-            for (int y = t * 2; y < h; y += threads * 2) {
-                uint16_t *rowY = img.row(y);
-                uint16_t *rowU = img.u(0, y / 2);
-                uint16_t *rowV = img.v(0, y / 2);
-                for (int x = 0; x < w; x += 2) {
-                    int cx = x / 2;
-                    float uCode = float(img.get(&rowU[2 * cx]));
-                    float vCode = float(img.get(&rowV[2 * cx]));
-                    float cb = (uCode - 512.0f) / img.cScale;
-                    float cr = (vCode - 512.0f) / img.cScale;
-                    float sumU = 0.0f, sumV = 0.0f;
-                    for (int j = 0; j < 2; j++) {
-                        for (int i = 0; i < 2; i++) {
-                            int px = x + i;
-                            float yy = (float(img.get(&rowY[px])) - yOff) / img.yScale;
-                            float r = yy + 2.0f * (1.0f - kr) * cr;
-                            float b = yy + 2.0f * (1.0f - kb) * cb;
-                            float g = (yy - kr * r - kb * b) / kg;
-                            // same four functions as kAdjustFragment
-                            r *= 1.0f + 0.45f * light;
-                            g *= 1.0f + 0.45f * light;
-                            b *= 1.0f + 0.45f * light;
-                            float c = 1.0f + 0.22f * light;
-                            r = (r - 0.5f) * c + 0.5f;
-                            g = (g - 0.5f) * c + 0.5f;
-                            b = (b - 0.5f) * c + 0.5f;
-                            r *= 1.0f + 0.20f * temp;
-                            b *= 1.0f - 0.20f * temp;
-                            r *= 1.0f + 0.12f * tone;
-                            b *= 1.0f + 0.12f * tone;
-                            g *= 1.0f - 0.10f * tone;
-                            float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                            float spread = std::max(std::max(r, g), b) - std::min(std::min(r, g), b);
-                            float vib = sat * (1.0f - std::clamp(spread * 1.6f, 0.0f, 1.0f));
-                            float mix = 1.0f + 1.2f * vib;
-                            r = luma + (r - luma) * mix;
-                            g = luma + (g - luma) * mix;
-                            b = luma + (b - luma) * mix;
-                            r = std::clamp(r, 0.0f, 1.0f);
-                            g = std::clamp(g, 0.0f, 1.0f);
-                            b = std::clamp(b, 0.0f, 1.0f);
-                            float y2 = kr * r + kg * g + kb * b;
-                            float cb2 = (b - y2) / (2.0f * (1.0f - kb));
-                            float cr2 = (r - y2) / (2.0f * (1.0f - kr));
-                            img.put(&rowY[px], clampStill(y2 * img.yScale + yOff));
-                            sumU += cb2;
-                            sumV += cr2;
-                        }
-                    }
-                    img.put(&rowU[2 * cx], clampStill((sumU * 0.25f) * img.cScale + 512.0f));
-                    img.put(&rowV[2 * cx], clampStill((sumV * 0.25f) * img.cScale + 512.0f));
-                }
-            }
-        });
-    }
+    pool.reserve(size_t(threads));
+    for (int t = 0; t < threads; t++)
+        pool.emplace_back([&, t] { pop_still::adjustAll(img, v, t, threads); });
     for (auto &t : pool) t.join();
 }
 
@@ -500,29 +475,39 @@ void popAdjustTexture(unsigned int texture, int width, int height, int internalF
         saved.restore();
         return;
     }
-    if (s.scratch == 0 || s.width != width || s.height != height || s.format != internalFormat) {
-        if (s.scratch) glDeleteTextures(1, &s.scratch);
-        if (s.scratchFbo) {
-            glDeleteFramebuffers(1, &s.scratchFbo);
-            s.scratchFbo = 0;
+    // Round 72: the four sliders gain before they clamp, and an 8-bit intermediate turned a smooth
+    // HLG gradient into visible steps on top of the clip bands. The scratch is therefore 16-bit
+    // float whenever the caller did not name a format; a driver that cannot render to RGBA16F falls
+    // back to RGBA8 (the copy pass is dithered either way, so only the caller's 8-bit write
+    // quantises). glTexStorage2D keeps the immutable-storage path the RGB10_A2 caller needs.
+    GLint want = internalFormat ? GLint(internalFormat) : GL_RGBA16F;
+    if (s.scratch == 0 || s.width != width || s.height != height || s.format != want) {
+        for (;;) {
+            if (s.scratch) glDeleteTextures(1, &s.scratch);
+            s.scratch = 0;
+            if (s.scratchFbo) {
+                glDeleteFramebuffers(1, &s.scratchFbo);
+                s.scratchFbo = 0;
+            }
+            glGenTextures(1, &s.scratch);
+            glBindTexture(GL_TEXTURE_2D, s.scratch);
+            glTexStorage2D(GL_TEXTURE_2D, 1, want, width, height);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            s.width = width;
+            s.height = height;
+            s.format = want;
+            if (targetFbo(s.scratch, width, height, s.scratchFbo)) break;
+            if (want == GL_RGBA8) {
+                saved.restore();
+                return;
+            }
+            want = GL_RGBA8;   // half-float is not colour-renderable here: use the 8-bit fallback
         }
-        glGenTextures(1, &s.scratch);
-        glBindTexture(GL_TEXTURE_2D, s.scratch);
-        // The POP 基础 preview is GL_RGB10_A2 (10-bit, measured 11-10); the scratch must match the
-        // caller's format. glTexImage2D rejects RGB10_A2 with a byte type (the framebuffer attachment
-        // then fails with 0x8CD7), so allocate immutable storage instead.
-        glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat ? GLint(internalFormat) : GL_RGBA8, width, height);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        s.width = width;
-        s.height = height;
-        s.format = internalFormat;
-        if (!targetFbo(s.scratch, width, height, s.scratchFbo)) {
-            saved.restore();
-            return;
-        }
+        static std::atomic<int> scratchLog{0};
+        if (scratchLog.fetch_add(1) < 8) adjustLog("scratch %dx%d ifmt=0x%x", width, height, s.format);
     }
 
     glDisable(GL_BLEND);
@@ -550,7 +535,9 @@ void popAdjustTexture(unsigned int texture, int width, int height, int internalF
     GLuint back = 0;
     if (targetFbo(texture, width, height, back)) {
         glBindVertexArray(s.vao);
-        drawInto(back, width, height, s.copy, s.scratch);
+        const bool tenBit = s.format == GL_RGB10_A2 || s.format == GL_RGBA16F ||
+                           s.format == GL_RGB10_A2UI;
+        drawInto(back, width, height, s.copy, s.scratch, 0.5f / (tenBit ? 1023.0f : 255.0f));
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glDeleteFramebuffers(1, &back);
     }
@@ -610,4 +597,77 @@ Java_local_jiege_hook_pop_PopAdjustNative_nativeApplyBaseTexture(JNIEnv *, jclas
 extern "C" JNIEXPORT void JNICALL
 Java_local_jiege_hook_pop_PopAdjustNative_nativeSetPreviewOn(JNIEnv *, jclass, jboolean on) {
     gPreviewOn.store(on);
+}
+
+// ---- POP SDR capture: let addCommonPipelines add BasicTone nodes --------------------------
+//
+// The stock decision only puts aps_algo_basic_tone in the capture list for POP when Ultra HDR is
+// on. PopSdrStyle turns Ultra HDR off, so the SDR still drops BasicTone (together with the HDR
+// convert/transform nodes) and the four KEY_MASTER_MODE_* values have no consumer. PopPaletteCapture
+// adds aps_algo_basic_tone to the capture meta when the panel is non-neutral; libAlgoInterface's
+// ApsCapDecisionRearNormal24624/FrontNormal24624::addCommonPipelines still gates the BasicTone nodes
+// on paramsHolder->ultra_hdr_enable. NOP that one conditional branch per camera, the same gate
+// Muse's patched libAlgoInterface opens (0x24B0DA0 / 0x24BE164 there), so the node is created from
+// the capture meta list. Offsets are for 7.006.424 (libAlgoInterface.so sha256 4c05e556...); the
+// instruction word is verified first and a mismatch logs SKIP instead of writing.
+
+namespace {
+
+bool patchPopSdrWord(uintptr_t site, uint32_t expected, uint32_t replacement, const char *label) {
+    auto *word = reinterpret_cast<uint32_t *>(site);
+    char line[192];
+    if (*word != expected) {
+        std::snprintf(line, sizeof line, "%s SKIP at %p: got 0x%08x != 0x%08x",
+                      label, word, *word, expected);
+        adjustLog("%s", line);
+        return false;
+    }
+    long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) pageSize = 4096;
+    uintptr_t page = site & ~static_cast<uintptr_t>(pageSize - 1);
+    if (mprotect(reinterpret_cast<void *>(page), static_cast<size_t>(pageSize),
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        std::snprintf(line, sizeof line, "%s mprotect FAILED at %p", label, word);
+        adjustLog("%s", line);
+        return false;
+    }
+    *word = replacement;
+    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site + 4));
+    mprotect(reinterpret_cast<void *>(page), static_cast<size_t>(pageSize), PROT_READ | PROT_EXEC);
+    std::snprintf(line, sizeof line, "%s PATCHED at %p: 0x%08x -> 0x%08x",
+                  label, word, expected, *word);
+    adjustLog("%s", line);
+    return true;
+}
+
+}  // namespace
+
+void installPopSdrBasicTonePatch(void *handle) {
+    if (!handle || !isLafaModel()) return;
+    static bool done = false;
+    if (done) return;
+    done = true;
+    struct Site {
+        const char *symbol;
+        uintptr_t offset;
+        uint32_t expected;
+        const char *label;
+    };
+    static const Site sites[] = {
+        {"_ZN29ApsCapDecisionRearNormal2462418addCommonPipelinesEPN7android8pipeline13ProcPipelineCEPNS0_15AlgoProcessDataERi",
+         0x270, 0x36000080, "pop sdr basic_tone rear"},
+        {"_ZN30ApsCapDecisionFrontNormal2462418addCommonPipelinesEPN7android8pipeline13ProcPipelineCEPNS0_15AlgoProcessDataERi",
+         0x14e4, 0x360002f7, "pop sdr basic_tone front"},
+    };
+    for (const Site &site : sites) {
+        void *base = dlsym(handle, site.symbol);
+        if (!base) {
+            char line[160];
+            std::snprintf(line, sizeof line, "%s SYMBOL MISSING: %s", site.label, site.symbol);
+            adjustLog("%s", line);
+            continue;
+        }
+        patchPopSdrWord(reinterpret_cast<uintptr_t>(base) + site.offset, site.expected,
+                        0xd503201f, site.label);
+    }
 }

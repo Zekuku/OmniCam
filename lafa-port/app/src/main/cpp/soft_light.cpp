@@ -986,7 +986,7 @@ int hookHdrTexture(void *core, void *effect, const GpuTextureInfo *in, unsigned 
     const SoftFilter *filter = filterFor(param);
     Transfer tr;
     int ret;
-    // The POP light leak runs on every filtered frame, so the soft light's early-out must not skip it.
+    // The POP adjust pass runs on every filtered frame, so the soft light's early-out must not skip it.
     if (!filter || !out || !transferOf(out->transfer, tr)) {
         ret = origHdrTexture(core, effect, in, n, out, param, metadata, flags);
     } else {
@@ -1008,8 +1008,6 @@ int hookHdrTexture(void *core, void *effect, const GpuTextureInfo *in, unsigned 
                       out ? int(out->width) : -1, out ? int(out->height) : -1, ret);
         hookProbe(line);
     }
-    // POP 流光's light leak on the same render output (preview only; the still is P010 below).
-    if ((ret & 1) && out) popGlowTexture(out->texture, int(out->width), int(out->height));
     // POP adjust panel: the four sliders drawn by us on the same preview texture (round 66).
     if ((ret & 1) && out) popAdjustTexture(out->texture, int(out->width), int(out->height));
     return ret;
@@ -1051,7 +1049,6 @@ int hookHardwareBuffer(void *core, void *effect, const HardwareBufferInfo *in, u
                             filter == &kHdf ? "HDF" : filter == &kBlackMist ? "black mist" : "white mist", double(gFocalMm.load()));
         auto start = std::chrono::steady_clock::now();
         scatterP010(out->buffer, *filter, tr, yuvCoding(out->matrix, out->range));
-        popGlowHardwareBuffer(out->buffer);
         __android_log_print(ANDROID_LOG_INFO, TAG, "capture took %lld ms", (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now() - start).count());
     }
@@ -1073,8 +1070,6 @@ int hookHdrHostBuffer(void *a, void *b, const void *c, unsigned d, void *e, cons
         ret = origHdrHostBuffer(a, b, c, d, e, f, g, h);
     }
     if (filter && (ret & 1)) scatterHostBuffer(e, *filter);
-    // POP 流光's light leak on the still frame.
-    if (ret & 1) popGlowHostBuffer(e);
     // POP adjust panel on the still frame: the still does not use MsRenderHDRTexture on this ROM
     // (every preview render is 1920x1440), so the four sliders are applied to this P010 buffer.
     if (ret & 1) popAdjustHostBuffer(e);
